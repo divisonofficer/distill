@@ -1,6 +1,12 @@
 # Worker E: actual snapshot-store atomic capture sync
 
-This report supersedes the earlier fixture-only first increment. **No peer transport, production sync routes, cross-host reads, account calls or loopback capability forwarding are implemented.** The coordinator registered `pub mod sync` in `library/mod.rs`; this worker changed only `library/store.rs`, `library/sync/` and `tests/library_sync*.rs`. No dependencies, deployment or pushes.
+## Capture-only peer transport
+
+`chat_sync/library_peer.rs` now mounts an owner/Origin-guarded `GET`/`PUT /api/library/sharing` and a paired-bearer-authenticated `POST /api/library-peer/pull`. Shipping defaults to disabled. Both owners must explicitly configure the same opaque logical `libraryId` and list the other already-paired node ID with the same nonzero approval epoch, e.g. `{ "libraryId":"<common-random-id>", "enabled":true, "approvedPeers":{"<other-node-id>":1} }`. GET reports opt-in state and durable frontiers, not a claim that restore has completed. Disable using `enabled:false`; revoke by omitting the peer and use a strictly greater epoch on both hosts to reapprove. Peer bearer credential rotation remains part of chat pairing; an approval epoch is not a replacement for rotating a compromised bearer. Setup is currently API-only.
+
+Each enabled node pulls one bounded page per approved peer per background round over the configured peer transport. The authenticated respondent must be the direct origin; no relaying. The next pull starts from the last committed frontier. A chat-unpair or sharing policy change prevents subsequent exchange; already copied captures are not erased. Two-node loopback HTTP coverage verifies separate opt-in, actual capture transfer, deduplication, and disabling. Tailnet testing, browser settings, read/write tools on remote model accounts, and synchronization of saved flags, notes, deletes, PDF bytes or reading positions are **not** included.
+
+The sections below document the underlying atomic-store increment and remaining full-library work; any older reference to capture transport being unimplemented is superseded by the paragraph above.
 
 ## Implemented against the actual library
 

@@ -14,8 +14,10 @@ let desktop = $state(false);
 let sidebar: HTMLElement;
 let content: HTMLElement;
 let returnFocus: HTMLElement | null = null;
-const mode = $derived(page.url.pathname.startsWith('/c') ? 'chat' : 'work');
-const sidebarVisible = $derived(desktop ? !ui.sidebarHidden : ui.drawerOpen);
+const isChatRoute = $derived(page.url.pathname === '/c' || page.url.pathname.startsWith('/c/'));
+const mode = $derived(isChatRoute || page.url.pathname === '/library' ? 'chat' : 'work');
+const compact = $derived(desktop && ui.sidebarCompact);
+const sidebarVisible = $derived(desktop || ui.drawerOpen);
 let previousMode: string;
 
 onMount(() => {
@@ -99,9 +101,9 @@ ui.drawerOpen = false;
 }}
 ></button>
 <aside bind:this={sidebar} class="shell-sidebar fixed inset-y-0 left-0 z-40 bg-[#f7f7f7] lg:static lg:z-auto lg:shrink-0"
- class:drawer-open={ui.drawerOpen} class:collapsed={ui.sidebarHidden} inert={!sidebarVisible}>
+ class:drawer-open={ui.drawerOpen} class:compact inert={!sidebarVisible}>
 <div class="sidebar-inner flex h-full w-[272px] flex-col pt-[env(safe-area-inset-top)] lg:pt-0">
-<Sidebar />
+<Sidebar {compact} />
 </div>
 </aside>
 
@@ -115,15 +117,6 @@ aria-label="메뉴 열기"
 onclick={() => (ui.drawerOpen = true)}
 >
 <Icon name="menu" />
-</button>
-<button
-type="button"
-class="hidden size-10 items-center justify-center rounded-xl hover:bg-neutral-200/70 lg:flex dark:hover:bg-neutral-800"
-aria-label={ui.sidebarHidden ? "사이드바 펼치기" : "사이드바 접기"}
-title={ui.sidebarHidden ? "사이드바 펼치기" : "사이드바 접기"}
-onclick={() => ui.toggleSidebar()}
->
-<Icon name="sidebar" />
 </button>
 <a href="/" aria-label="Postudio 홈" class="ml-1 min-h-10 content-center text-sm font-semibold tracking-tight">{page.url.pathname === '/settings' ? '설정' : page.url.pathname === '/new' ? '새 작업' : 'Postudio'}</a>
 </header>
@@ -142,9 +135,8 @@ onclick={() => ui.toggleSidebar()}
 .drawer-backdrop.open { opacity: 1; visibility: visible; pointer-events: auto; }
 @media (min-width: 1024px) {
 .shell-sidebar { transform: none; overflow: hidden; }
-.shell-sidebar.collapsed { width: 0; }
-.sidebar-inner { transition: transform 200ms ease; }
-.collapsed .sidebar-inner { transform: translateX(-272px); }
+.shell-sidebar.compact { width:56px; }
+.shell-sidebar.compact .sidebar-inner { width:56px; }
 }
 @media (prefers-reduced-motion: reduce) {
 .shell-sidebar, .sidebar-inner, .drawer-backdrop { transition: none; }

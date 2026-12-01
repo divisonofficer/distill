@@ -15,6 +15,7 @@ pub fn router(store: LibraryStore) -> Router {
     Router::new()
         .route("/api/library/papers", get(list))
         .route("/api/library/papers/{paper_id}", get(detail))
+        .route("/api/library/arxiv/{id}/metadata", get(arxiv_metadata))
         .route("/api/library/archive-batches", post(archive))
         .route(
             "/api/library/references/resolve",
@@ -70,11 +71,25 @@ async fn detail(
     State(store): State<LibraryStore>,
     Path(id): Path<String>,
 ) -> Result<Response, LibraryError> {
-    let detail = tokio::task::spawn_blocking(move || store.detail(&id))
+    let mut detail = tokio::task::spawn_blocking(move || store.detail(&id))
         .await
         .map_err(|_| LibraryError("library_unavailable"))??;
+    if detail.paper.authors.is_empty()
+        && let Some(arxiv_id) = &detail.paper.arxiv_id
+        && let Some(authors) = super::arxiv_metadata::authors(arxiv_id).await
+    {
+        detail.paper.authors = authors;
+    }
     Ok(Json(detail).into_response())
 }
+async fn arxiv_metadata(Path(id): Path<String>) -> Result<Response, LibraryError> {
+    super::normalize_arxiv_id(&id)?;
+    let metadata = super::arxiv_metadata::metadata(&id)
+        .await
+        .ok_or(LibraryError("library_unavailable"))?;
+    Ok(Json(metadata).into_response())
+}
+
 async fn resolve_reference(
     State(store): State<LibraryStore>,
     body: std::result::Result<

@@ -118,7 +118,7 @@ assert.match(source, /:global\(\.table-wrap\) \{[^}]*overflow-x: auto;/s);
 assert.match(source, /:global\(th\),\s*\.md :global\(td\) \{[^}]*border-bottom: 1px solid/);
 });
 
-test('shell motion keeps one page, stable sidebar width, inert hiding and reduced motion', async () => {
+test('shell motion keeps one page, a compact desktop rail, mobile inert hiding and reduced motion', async () => {
 const layout = await readFile(resolve(root, 'src/routes/+layout.svelte'), 'utf8');
 assert.doesNotMatch(layout, /\{#key|lg:hidden'|transition-all/);
 assert.equal((layout.match(/\{@render children\(\)\}/g) ?? []).length, 1);
@@ -127,7 +127,10 @@ assert.match(layout, /inert=\{!sidebarVisible\}/);
 const innerWidth = layout.match(/sidebar-inner[^\n]*w-\[(\d+)px\]/)?.[1];
 assert.ok(innerWidth, 'sidebar inner has a stable pixel width');
 assert.ok(layout.includes(`.shell-sidebar { width: ${innerWidth}px;`));
-assert.ok(layout.includes(`.collapsed .sidebar-inner { transform: translateX(-${innerWidth}px);`));
+assert.match(layout, /\.shell-sidebar\.compact \{ width:56px; \}/);
+assert.match(layout, /sidebarVisible = \$derived\(desktop \|\| ui\.drawerOpen\)/);
+const ui = await readFile(resolve(root, 'src/lib/ui.svelte.ts'), 'utf8');
+assert.match(ui, /sidebarCompact = \$state\(true\)/);
 assert.match(layout, /onresize=\{syncViewport\}/);
 assert.match(layout, /prefers-reduced-motion: reduce/);
 assert.match(layout, /\.shell-sidebar, \.sidebar-inner, \.drawer-backdrop \{ transition: none;/);

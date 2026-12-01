@@ -60,7 +60,7 @@ test('mounted library wires selection → local resolve → target → Back, ret
   await settle();
   click('Open in library'); await settle();
   assert.equal(dom.window.document.querySelector('[aria-label="Reader test surface"]').dataset.paper, 'target');
-  click('Previous paper'); await settle();
+  click('이전 논문'); await settle();
   const source = dom.window.document.querySelector('[aria-label="Reader test surface"]');
   assert.equal(source.dataset.paper, 'source');
   assert.deepEqual(JSON.parse(source.dataset.initial), { arxivId: '2401.12345', pdfFingerprint: 'fingerprint-2401.12345', page: 7, zoom: 1.5, scrollTop: 321 });

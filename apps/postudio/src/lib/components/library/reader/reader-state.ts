@@ -1,6 +1,9 @@
 export interface ReaderPosition { page: number; zoom: number }
 /** Local return navigation only. Fingerprint prevents reattaching to a changed PDF. */
-export interface ReaderLocation extends ReaderPosition { arxivId: string; pdfFingerprint: string; scrollTop: number }
+export interface ReaderLocation extends ReaderPosition {
+ arxivId: string; pdfFingerprint: string; scrollTop: number;
+ layout?: 'one' | 'two'; fit?: boolean; scrollRatio?: number;
+}
 export interface SelectionRect { x: number; y: number; width: number; height: number }
 export interface PaperSelectionAnchor {
  arxivId: string;

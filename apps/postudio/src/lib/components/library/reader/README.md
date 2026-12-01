@@ -12,7 +12,7 @@
 ## Security and bounds
 
 - Upstream URL is constructed only as `https://arxiv.org/pdf/{strict_id}`. No caller-supplied URLs, no redirects, no upstream cookies or authorization forwarding. Accept only HTTP 200 + PDF content type + `%PDF-` signature; never return upstream HTML or bodies as errors.
-- Download: 32 MiB max (declared and streamed size), 10-second connect / 45-second total timeout. Downloads serialized; queue wait limited to 50 seconds.
+- Download: 64 MiB max (declared and streamed size), 10-second connect / 45-second total timeout. Downloads serialized; queue wait limited to 50 seconds.
 - Cache: process memory only, 64 MiB / eight entries / one-hour TTL, LRU eviction. Versioned IDs remain separate; unversioned latest refreshes after TTL. No PDF bytes enter persistent library storage or sync. Outstanding response bodies can retain evicted bytes until transfer completes.
 - Single ranges support `bytes=start-end`, `bytes=start-`, and `bytes=-suffix`, including clipping. Multiple/malformed/unsatisfiable ranges return 416; known-size failures include `Content-Range: bytes */size`. Responses include PDF MIME, nosniff, private cache, sandbox CSP, and Accept-Ranges.
 - Reader uses pinned coordinator-installed `pdfjs-dist` and Vite-bundled `pdf.worker.min.mjs?url`; no remote scripts/CDN worker, scripting manager, annotation/action layer, attachments, XFA, HTML injection, or PDF JavaScript execution hooks. Canvas is limited to ~16 million device pixels and individual decoded images to 16 million pixels. Disables WASM fetching and uses system fonts.

@@ -210,7 +210,7 @@ $effect(() => {
  {#each layout.groups as group, index (group.id)}
   <header class="group-header" class:mobile-hidden={currentGroup.id !== group.id}>
    {#if layout.groups.length > 1}<strong>작업 그룹 {index + 1}</strong>{/if}
-   <span class="navigation-controls" role="presentation"><button class="mobile-menu" type="button" aria-label="메뉴 열기" onclick={() => (ui.drawerOpen = true)}><Icon name="menu" /></button>{#if index === 0 && ui.sidebarHidden}<button class="desktop-sidebar" type="button" aria-label="사이드바 펼치기" title="사이드바 펼치기" onclick={() => ui.toggleSidebar()}><Icon name="sidebar" /></button>{/if}</span>
+   <span class="navigation-controls" role="presentation"><button class="mobile-menu" type="button" aria-label="메뉴 열기" onclick={() => (ui.drawerOpen = true)}><Icon name="menu" /></button></span>
    <div class="tabstrip" role="tablist" tabindex="-1" aria-label={`작업 그룹 ${index + 1}`} ondragover={(event) => { if (acceptsTabDrag(event)) event.preventDefault(); }} ondragleave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) dropMarker = null; }} ondrop={transfer} data-group={group.id}>
    {#each group.tabs as id (id)}{@const tab = layout.tabs[id]}
     <div class="tab" class:current={group.active === id} class:drop-before={dropMarker?.groupId === group.id && dropMarker.tabId === id && !dropMarker.after} class:drop-after={dropMarker?.groupId === group.id && dropMarker.tabId === id && dropMarker.after}>
@@ -264,7 +264,7 @@ $effect(() => {
 .group-header:nth-child(2){grid-column:2}
 .group-header:nth-child(3){grid-column:3}
 .group-header strong{padding:0 6px;white-space:nowrap;font-size:11px}
-.tabstrip{display:flex;flex:1;min-width:0;overflow-x:auto}.navigation-controls{display:flex;flex:none;align-items:center}.navigation-controls button{display:flex;width:34px;height:34px;align-items:center;justify-content:center;border:0;background:transparent}.desktop-sidebar{display:none}.mobile-menu{display:flex}
+.tabstrip{display:flex;flex:1;min-width:0;overflow-x:auto}.navigation-controls{display:flex;flex:none;align-items:center}.navigation-controls button{display:flex;width:34px;height:34px;align-items:center;justify-content:center;border:0;background:transparent}.mobile-menu{display:flex}
 .tab{display:flex;flex:none;align-items:center;height:40px;border-top:2px solid transparent}
 .tab.current{background:white;border-top-color:#2b59c3}
 .tab.drop-before{box-shadow:inset 2px 0 #2b59c3}.tab.drop-after{box-shadow:inset -2px 0 #2b59c3}
@@ -275,7 +275,7 @@ $effect(() => {
 .group-picker{display:none}
 .empty{grid-row:2;padding:16px}
 button:focus-visible,select:focus-visible{outline:2px solid #2b59c3}
-@media(min-width:1024px){.navigation-controls .mobile-menu{display:none}.desktop-sidebar{display:flex}}
+@media(min-width:1024px){.navigation-controls .mobile-menu{display:none}}
 @media(max-width:640px){
  .groups{display:block;position:relative;width:100%}
  .group-header{position:relative;height:42px}

@@ -4,7 +4,7 @@ export type Snackbar = { id: number; message: string; tone: SnackbarTone; action
 
 class Ui {
 	drawerOpen = $state(false);
-	sidebarHidden = $state(false);
+	sidebarCompact = $state(true);
 	workContext = $state.raw<{ sessionId: string; host: string; workspaceName: string } | null>(null);
 	snackbar = $state<Snackbar | null>(null);
 	private snackbarId = 0;
@@ -15,7 +15,7 @@ class Ui {
 	private snackbarTimerVersion = 0;
 
 	toggleSidebar() {
-		this.sidebarHidden = !this.sidebarHidden;
+		this.sidebarCompact = !this.sidebarCompact;
 	}
 
 	notify(message: string, tone: SnackbarTone = 'success', action?: SnackbarAction) {

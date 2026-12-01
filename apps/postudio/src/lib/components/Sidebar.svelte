@@ -14,7 +14,9 @@ import { chatDisplayTitle, chatPreviewTitles, chatTitleOverrides, parseChatList,
 import { ui } from '$lib/ui.svelte';
 import type { BoardRow } from '$lib/types';
 
-const chatMode = $derived(page.url.pathname.startsWith('/c'));
+let { compact = false }: { compact?: boolean } = $props();
+const railControl = 'grid size-9 place-items-center rounded-[9px] text-neutral-700 hover:bg-neutral-200/80 focus-visible:outline-2 focus-visible:outline-sky-700 dark:text-neutral-200 dark:hover:bg-neutral-800';
+const chatMode = $derived(page.url.pathname === '/c' || page.url.pathname.startsWith('/c/') || page.url.pathname === '/library');
 const researchMode = $derived(page.url.pathname.startsWith('/research'));
 let workspaceHosts = $state.raw<WorkspaceHost[]>([]);
 const pairedHosts = $derived(workspaceHosts.filter((host) => host.origin !== page.url.origin));
@@ -209,12 +211,29 @@ return origin && origin !== (typeof location === 'undefined' ? '' : location.ori
 
 <svelte:window onfocus={() => { void refreshChatList(); void refreshPairedHosts(); }} />
 
+{#if compact}
+<nav aria-label="빠른 메뉴" class="flex h-full flex-col items-center gap-1.5 border-r border-neutral-200 bg-[#f7f7f8] py-3 dark:border-neutral-800 dark:bg-neutral-900">
+ <button type="button" class={railControl} aria-label="사이드바 펼치기" title="사이드바 펼치기" onclick={() => ui.toggleSidebar()}><Icon name="sidebar" class="size-[18px]" /></button>
+ {#if chatMode}
+ <button type="button" class={railControl} aria-label="새 채팅" title="새 채팅" disabled={creatingChat} onclick={createChat}><Icon name="new" class="size-[18px]" /></button>
+ <a href="/c" class={railControl} aria-label="채팅 목록" title="채팅 목록"><Icon name="list" class="size-[18px]" /></a>
+ <a href="/library" class={railControl} aria-label="논문 서재" title="논문 서재"><Icon name="book" class="size-[18px]" /></a>
+ {#if createError}<span class="sr-only" role="alert">채팅을 만들지 못했어요. {createError}</span>{/if}
+ <a href="/new" class={railControl} aria-label="작업" title="작업"><Icon name="terminal" class="size-[18px]" /></a>
+ {:else}
+ <a href="/new" class={railControl} aria-label="새 작업" title="새 작업"><Icon name="new" class="size-[18px]" /></a>
+ <a href="/research" class={railControl} aria-label="연구 워크스페이스" title="연구 워크스페이스"><Icon name="book" class="size-[18px]" /></a>
+ <a href="/c" class={railControl} aria-label="채팅" title="채팅"><Icon name="chat" class="size-[18px]" /></a>
+ {/if}
+ <a href="/settings" class={`${railControl} mt-auto`} aria-label="설정" title="설정"><Icon name="settings" class="size-[18px]" /></a>
+</nav>
+{:else}
 <header class="flex min-h-[60px] shrink-0 items-center justify-between gap-2 px-3">
 {#if chatMode}<span class="text-base font-bold">AI 채팅</span>{:else}<div class="min-w-0 flex-1"><div class="flex min-w-0 items-center gap-2 text-sm font-semibold"><svg class="size-4 shrink-0" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h7l2 2h9v11H3z" /></svg><span class="truncate" title={selectedRow?.cwd ?? selectedWorkspaceName}>{selectedWorkspaceName}</span>{#if selectedRow?.activity === 'working'}<span class="size-3 shrink-0 animate-spin rounded-full border-2 border-neutral-400 border-t-neutral-800 motion-reduce:animate-none" role="img" aria-label="작업 실행 중"></span>{/if}</div><div class="mt-1 truncate pl-6 text-[11.5px] text-neutral-500 dark:text-neutral-400" title={selectedRow ? rowOrigin(selectedRow) : activeHost}><span class="mr-1 inline-block size-[7px] rounded-full" class:bg-green-600={selectedHostState === '연결됨'} class:bg-amber-500={selectedHostState === '대기'} class:bg-neutral-400={selectedHostState === '끊김'}></span>{hostLabel(selectedRow ? rowOrigin(selectedRow) : activeHost)} · {selectedHostState}</div></div>{/if}
 {#if !chatMode && page.url.pathname.startsWith('/s/') && selectedRow && activeHost}
 <a href="/s/{encodeURIComponent(selectedRow.sessionId)}/artifacts{page.url.search}" onclick={close} class="shrink-0 rounded-lg px-2 py-1.5 text-xs text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800">아티팩트</a>
 {/if}
-<button type="button" class="hidden size-9 shrink-0 items-center justify-center rounded-lg text-neutral-600 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 lg:flex dark:hover:bg-neutral-800" aria-label="사이드바 접기" title="사이드바 접기" onclick={() => ui.toggleSidebar()}><Icon name="sidebar" class="size-[18px]" /></button>
+<button type="button" class="hidden size-9 shrink-0 items-center justify-center rounded-lg text-neutral-600 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 lg:flex dark:hover:bg-neutral-800" aria-label="사이드바 줄이기" title="사이드바 줄이기" onclick={() => ui.toggleSidebar()}><Icon name="sidebar" class="size-[18px]" /></button>
 </header>
 
 <nav aria-label="작업 모드" class="mx-3 flex h-10 shrink-0 gap-[2px] rounded-[11px] bg-[#e8e8eb] p-[3px] dark:bg-neutral-800">
@@ -230,14 +249,14 @@ return origin && origin !== (typeof location === 'undefined' ? '' : location.ori
 {#if chatMode}
 <nav aria-label="채팅 목록" class="flex shrink-0 flex-col px-3 pt-1">
 <a href="/c" onclick={close} aria-current={page.route.id === '/c' || page.route.id === '/c/[id]' ? 'page' : undefined} class="flex h-9 items-center gap-2 rounded-lg px-3 text-sm text-neutral-700 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:text-neutral-300 dark:hover:bg-neutral-800"><Icon name="list" class="size-4" />채팅 목록</a>
+<a href="/library" onclick={close} aria-current={page.url.pathname === '/library' ? 'page' : undefined} class={['flex h-9 items-center gap-2 rounded-lg px-3 text-sm text-neutral-700 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:text-neutral-300 dark:hover:bg-neutral-800', page.url.pathname === '/library' && 'bg-neutral-200 dark:bg-neutral-800']}><Icon name="book" class="size-4 shrink-0" />논문 서재</a>
 </nav>
-{/if}
-
+{:else}
 <section aria-label="연구" class="flex shrink-0 flex-col px-3 pt-2">
 <h2 class="px-2 py-1 text-xs font-semibold text-neutral-500">연구</h2>
-<a href="/library" onclick={close} aria-current={page.url.pathname === '/library' ? 'page' : undefined} class={['flex h-9 items-center gap-2 rounded-lg px-3 text-sm text-neutral-700 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:text-neutral-300 dark:hover:bg-neutral-800', page.url.pathname === '/library' && 'bg-neutral-200 dark:bg-neutral-800']}><Icon name="book" class="size-4 shrink-0" />논문 서재</a>
 <a href="/research{board.origin ? `?host=${encodeURIComponent(board.origin)}` : ''}" onclick={close} aria-current={page.url.pathname.startsWith('/research') ? 'page' : undefined} class={['flex h-9 items-center gap-2 rounded-lg px-3 text-sm text-neutral-700 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:text-neutral-300 dark:hover:bg-neutral-800', page.url.pathname.startsWith('/research') && 'bg-neutral-200 dark:bg-neutral-800']}><Icon name="book" class="size-4 shrink-0" />연구 워크스페이스</a>
 </section>
+{/if}
 
 <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 pb-2 pt-2">
 {#if chatMode}
@@ -299,3 +318,4 @@ return origin && origin !== (typeof location === 'undefined' ? '' : location.ori
 <AccountSummary />
 <a href="/settings" onclick={close} aria-label="설정" title="설정" class="flex size-9 items-center justify-center rounded-lg text-neutral-600 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:text-neutral-300 dark:hover:bg-neutral-800"><Icon name="settings" class="size-4" /></a>
 </footer>
+{/if}

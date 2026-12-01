@@ -65,6 +65,8 @@ import HistorySkeleton from '$lib/components/HistorySkeleton.svelte';
 import Markdown from '$lib/components/Markdown.svelte';
 import ChatToolActivity from '$lib/components/ChatToolActivity.svelte';
 import { splitChatActivity } from '$lib/chat-activity';
+import { chatPaperAttachment, selectedPaperEvidence, splitPaperEvidence } from '$lib/library/chat-paper-context';
+import { chatReader, showChatPaper, showPaperEvidence } from '$lib/library/chat-reader';
 import ModelSelect from '$lib/components/ModelSelect.svelte';
 import SpeechDictation from '$lib/components/SpeechDictation.svelte';
 import { appendDictationText, stopActiveSpeechDictation } from '$lib/speech-dictation.js';
@@ -74,6 +76,15 @@ let activeChatId = $state<string>(page.params.id ?? '');
 let history = $state.raw<ChatHistory | null>(null);
 let selectedLeafId = $state('');
 let draft = $state('');
+const activePaper = $derived($chatReader.paper);
+const paperContext = $derived($chatReader.excludedChat !== activeChatId);
+const paperSelection = $derived($chatReader.selection?.chatId === activeChatId ? $chatReader.selection.anchor : null);
+function openChatPaper(source: { title: string }, arxivId: string) {
+ showChatPaper({ arxivId, title: source.title });
+}
+function togglePaperContext() {
+ chatReader.update(state => ({ ...state, excludedChat: paperContext ? activeChatId : null, selection: paperContext ? null : state.selection }));
+}
 let modelId = $state('');
 let highlightedCitation = $state<{ messageId: string; number: number } | null>(null);
 let citationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -741,8 +752,11 @@ const requestedModelId = generate ? modelId : '';
 const route = generate ? routeForSend() : undefined;
 const submittedMode = getChatComposerMode(id);
 if (!history || history.chatId !== id || saving || readingFiles) return;
-const originalFiles = submittedMode?.kind === 'edit' ? (history?.messages.find((m) => m.messageId === submittedMode.messageId)?.textFiles ?? []) : submittedFiles;
-if (!text.trim() && originalFiles.length === 0) return;
+const baseFiles = submittedMode?.kind === 'edit' ? (history?.messages.find((m) => m.messageId === submittedMode.messageId)?.textFiles ?? []) : submittedFiles;
+if (!text.trim() && baseFiles.length === 0) return;
+const context = generate && submittedMode?.kind !== 'edit' && activePaper && paperContext && capabilities?.textAttachments?.supported
+ ? chatPaperAttachment(activePaper, paperSelection) : null;
+const originalFiles = context ? [...baseFiles, context] : baseFiles;
 if (!canSaveChatTextFiles(capabilities, capabilityError || (capabilityLoading ? 'loading' : ''), originalFiles)) { saveError = '텍스트 첨부 기능을 확인할 수 없어 파일을 저장하지 않았습니다.'; ui.notify('텍스트 첨부 기능을 확인할 수 없어 저장하지 않았습니다.', 'error'); return; }
 if (originalFiles.length > 10 || originalFiles.reduce((n, f) => n + new TextEncoder().encode(f.text).byteLength, 0) > 1048576) { saveError = '첨부는 최대 10개, 전체 1 MiB까지 가능합니다.'; return; }
 
@@ -946,7 +960,6 @@ ui.drawerOpen = true;
 <header class="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-neutral-200 bg-white px-4 pt-[env(safe-area-inset-top)] dark:border-neutral-800 dark:bg-neutral-950 sm:px-6">
 <div class="flex min-w-0 items-center gap-2">
 <button type="button" class="flex size-9 shrink-0 items-center justify-center rounded-lg hover:bg-neutral-100 lg:hidden" aria-label="메뉴 열기" onclick={toggleDrawer}><Icon name="menu" class="size-4" /></button>
-{#if ui.sidebarHidden}<button type="button" class="hidden size-9 shrink-0 items-center justify-center rounded-lg hover:bg-neutral-100 lg:flex" aria-label="사이드바 펼치기" onclick={() => ui.toggleSidebar()}><Icon name="sidebar" class="size-4" /></button>{/if}
 <div class="flex min-w-0 flex-1 items-center gap-2">
 {#if titleEditing && history}
 <form class="flex min-w-0 items-center gap-1" onsubmit={(event) => { event.preventDefault(); void saveChatTitle(); }}>
@@ -1037,6 +1050,8 @@ ui.drawerOpen = true;
 {@const operation = $chatOperationStore[chatOperationKey(activeChatId, message.messageId)]}
 {@const hasAssistant = children.some((child) => child.role === 'assistant')}
 {@const activity = message.role === 'assistant' ? splitChatActivity(message.text) : null}
+{@const evidenceBody = activity ? splitPaperEvidence(activity.text) : null}
+{@const evidence = evidenceBody?.used ? selectedPaperEvidence(history.messages.find(item => item.role === 'user' && item.messageId === message.parentId)?.textFiles ?? []) : null}
 <article class={['group relative max-w-full py-0', message.role === 'user' ? 'ml-auto w-full' : 'mr-auto w-full pl-11 text-neutral-900 dark:text-neutral-100', enteringMessageId === message.messageId && 'chat-message-enter']}>
 {#if message.role === 'assistant'}<span aria-hidden="true" class="absolute left-0 top-1 flex size-8 items-center justify-center rounded-full border border-neutral-200 text-sm">✦</span>{/if}
 {#if message.role === 'assistant'}
@@ -1051,14 +1066,16 @@ ui.drawerOpen = true;
 <div class="flex justify-end gap-2"><button type="button" class="h-9 min-h-9 rounded-lg px-3 text-sm hover:bg-neutral-100 disabled:opacity-50 dark:hover:bg-neutral-800" disabled={saving} onclick={cancelInlineEdit}>취소</button><button type="submit" class="h-9 min-h-9 rounded-lg bg-[#2b59c3] px-4 text-sm font-medium text-white disabled:opacity-40 dark:bg-[#7395e8] dark:text-[#101522]" disabled={saving || selectedParentMissing || readingFiles || (!draft.trim() && !(history.messages.find((m) => m.messageId === message.messageId)?.textFiles.length))}>{saving ? '저장 중…' : '새 분기로 저장'}</button></div>
 </form>
 {:else}
-{#if activity?.calls.length}<ChatToolActivity calls={activity.calls} sources={activity.sources} />{/if}
-<div class={message.role === 'user' ? "ml-auto w-fit max-w-[80%] rounded-[20px] bg-[#f0f0f2] px-[18px] py-[11px] text-[15.5px] leading-[1.65] text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "break-words text-[15.5px] leading-[1.75]"}><Markdown text={activity?.text ?? message.text} lineHeight="inherit" citations={activity?.sources} oncitation={(number) => jumpToCitation(message.messageId, number)} /></div>
-{#if activity?.sources.length}<ChatToolActivity calls={activity.calls} sources={activity.sources} showSources sourceScope={message.messageId} highlighted={highlightedCitation?.messageId === message.messageId ? highlightedCitation.number : 0} />{/if}
+{#if activity?.calls.length}<ChatToolActivity calls={activity.calls} sources={activity.sources} onopenpaper={openChatPaper} />{/if}
+<div class={message.role === 'user' ? "ml-auto w-fit max-w-[80%] rounded-[20px] bg-[#f0f0f2] px-[18px] py-[11px] text-[15.5px] leading-[1.65] text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "break-words text-[15.5px] leading-[1.75]"}><Markdown text={evidenceBody?.body ?? message.text} lineHeight="inherit" citations={activity?.sources} oncitation={(number) => jumpToCitation(message.messageId, number)} />
+{#if evidence}<div class="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs dark:border-amber-900 dark:bg-amber-950/50"><p class="font-semibold text-amber-900 dark:text-amber-200">본문 근거</p><button type="button" class="mt-1 inline-flex max-w-full flex-wrap items-baseline gap-1 rounded-lg text-left hover:underline focus-visible:outline-2 focus-visible:outline-amber-700" onclick={() => showPaperEvidence(evidence, message.messageId)}><span class="shrink-0 rounded-full bg-amber-200 px-2 text-amber-950">PDF {evidence.page}쪽 ↗</span><q class="break-words italic">{evidence.quote.slice(0, 220)}{evidence.quote.length > 220 ? '…' : ''}</q></button></div>{/if}
+</div>
+{#if activity?.sources.length}<ChatToolActivity calls={activity.calls} sources={activity.sources} showSources onopenpaper={openChatPaper} sourceScope={message.messageId} highlighted={highlightedCitation?.messageId === message.messageId ? highlightedCitation.number : 0} />{/if}
 {/if}
 {#if message.textFiles.length}<AttachmentPreview items={message.textFiles.map((attachment, fileIndex) => ({ key: `${message.messageId}-${fileIndex}`, attachment: { kind: 'text', ...attachment } }))} />{/if}
 {#if message.role === 'user'}
 {#if operation?.status === 'observing'}
-<p role="status" class="mt-2 inline-flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300"><span class="pending-dots" aria-hidden="true"><span></span><span></span><span></span></span>이미 시작된 요청 결과를 기록에서 확인 중입니다. 요청을 다시 보내지 않습니다.</p>
+<p role="status" class="mt-2 inline-flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300"><span class="pending-dots" aria-hidden="true"><span></span><span></span><span></span></span>앞서 보낸 메시지의 답변을 확인하고 있어요. 다시 보내지 않아도 돼요.</p>
 {:else if operation?.status === 'pending'}
 <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-amber-800 dark:text-amber-200">
 <span>{operation.error || '응답이 아직 기록되지 않았습니다.'} 재요청하지 않았습니다.</span>
@@ -1110,7 +1127,7 @@ ui.drawerOpen = true;
 {#if operation.progress?.text}
 {@const toolActivity = splitChatActivity(operation.progress.text, true)}
 {#if toolActivity.calls.length}
-<ChatToolActivity calls={toolActivity.calls} sources={toolActivity.sources} live writing={toolActivity.writing} />
+<ChatToolActivity calls={toolActivity.calls} sources={toolActivity.sources} onopenpaper={openChatPaper} live writing={toolActivity.writing} />
 {:else}
 <div class="break-words text-[15.5px] leading-7" aria-live="polite"><Markdown text={operation.progress.text} />{#if operation.progress.status === 'generating'}<span class="stream-caret" aria-hidden="true"></span>{/if}</div>
 {/if}
@@ -1166,8 +1183,16 @@ ui.drawerOpen = true;
 <button type="button" class="min-h-11 shrink-0 rounded-lg px-3 font-medium hover:bg-white focus-visible:outline-2 focus-visible:outline-sky-700 dark:hover:bg-neutral-700" onclick={cancelComposerMode}>취소</button>
 </div>
 {/if}
-<form class="relative flex flex-col gap-1 rounded-[26px] border border-neutral-300 bg-white pb-[10px] pl-5 pr-[14px] pt-[14px] shadow-[0_2px_10px_rgba(20,20,30,0.06)] focus-within:border-neutral-500 dark:border-neutral-700 dark:bg-neutral-900" onsubmit={sendMessage}>
+<form class="relative flex flex-col gap-1.5 rounded-[20px] border border-neutral-300 bg-white px-3 pb-2 pt-2.5 shadow-[0_2px_10px_rgba(20,20,30,0.06)] focus-within:border-neutral-500 dark:border-neutral-700 dark:bg-neutral-900" onsubmit={sendMessage}>
 {#if dragDepth > 0}<div class="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 rounded-[26px] border-2 border-dashed border-[#2b59c3] bg-blue-50/95 p-4 text-center text-sm font-semibold text-[#1f48a3] dark:bg-slate-900/95 dark:text-blue-200" role="status">{capabilities?.textAttachments?.supported && !saving && !readingFiles ? '여기에 놓으면 첨부돼요' : '지금은 파일을 첨부할 수 없어요'}<small class="text-xs font-normal">{CHAT_ATTACHMENT_HELP}</small></div>{/if}
+{#if activePaper}
+ <div class="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+  <button type="button" class="inline-flex h-[26px] min-w-0 max-w-full items-center gap-1.5 rounded-full border border-neutral-200 px-2.5 text-neutral-600 aria-pressed:border-[#d7e2fa] aria-pressed:bg-[#f3f6fe] aria-pressed:text-[#1f48a3] dark:border-neutral-700 dark:text-neutral-300 dark:aria-pressed:border-blue-900 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-200" aria-label={paperContext ? '논문 문맥 포함' : '논문 문맥 제외'} aria-pressed={paperContext && !!capabilities?.textAttachments?.supported} disabled={!capabilities?.textAttachments?.supported} onclick={togglePaperContext} title={activePaper.title}>
+   <Icon name="book" class="size-3 shrink-0" /><span class="truncate font-semibold">{activePaper.title}</span><span class="shrink-0">· {paperContext && capabilities?.textAttachments?.supported ? '보는 중' : '문맥 제외'}</span>
+  </button>
+  {#if paperContext && paperSelection}<button type="button" class="max-w-full truncate rounded-full bg-amber-100 px-2 py-1 dark:bg-amber-950" onclick={() => chatReader.update(state => ({ ...state, selection: null }))} title={paperSelection.text}>PDF {paperSelection.page}쪽 · {paperSelection.text.slice(0, 75)} ×</button>{/if}
+ </div>
+{/if}
 {#if textFiles.length}<AttachmentPreview items={textFiles.map((attachment) => ({ key: textFileKey(attachment), attachment: { kind: 'text', ...attachment }, size: new TextEncoder().encode(attachment.text).byteLength }))} removable={!saving && !readingFiles} onremove={removeTextFile} />{/if}
 <label for="chat-message" class="sr-only">메시지</label>
 <textarea
@@ -1177,16 +1202,16 @@ ui.drawerOpen = true;
  oninput={updateDraft}
  onkeydown={onComposerKeydown}
  disabled={selectedParentMissing}
- rows="2"
- placeholder={selectedParentMissing ? '선택한 부모 메시지를 불러온 뒤 작성할 수 있습니다.' : readOnlyConnection ? '연결 확인 중 · 작성한 내용은 자동 전송하지 않아요' : saving ? '답변을 쓰는 중이에요 · 끝나면 이어서 보낼 수 있어요' : '메시지를 작성하세요. Enter 전송 · Shift+Enter 줄 바꿈'}
- class="max-h-48 w-full resize-none rounded-xl bg-transparent p-0 text-[15.5px] leading-[1.6] outline-none placeholder:text-neutral-600 dark:placeholder:text-neutral-300 disabled:opacity-60"
+ rows="1"
+ placeholder={selectedParentMissing ? '이전 메시지를 먼저 불러와 주세요' : readOnlyConnection ? '연결 확인 중' : saving ? '답변 작성 중…' : activePaper && paperContext ? '이 논문에 대해 물어보세요' : '메시지를 입력하세요'}
+ class="max-h-48 w-full resize-none rounded-xl bg-transparent [field-sizing:content] p-0 text-[15.5px] leading-[1.6] outline-none placeholder:text-neutral-600 dark:placeholder:text-neutral-300 disabled:opacity-60"
 ></textarea>
 {#if voicePreview.trim()}<p class="break-words border-l-2 border-blue-300 px-2 py-1 text-sm text-neutral-600 dark:text-neutral-300"><span class="mr-2 text-xs font-medium">음성 인식 중</span>{voicePreview}</p>{/if}
 
 {#if readingFiles}<p role="status" class="px-1 text-xs">파일을 읽는 중이에요. 다 읽은 뒤 보낼 수 있어요.</p>{/if}{#if fileError}<div role="alert" class="rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"><p>{fileError}</p><button type="button" class="mt-1 min-h-9 underline underline-offset-4" onclick={() => { fileError = ''; saveError = ''; }}>확인 · 실패한 파일은 제외하기</button></div>{/if}<div class="flex min-w-0 flex-wrap items-center justify-between gap-2 px-1">
 <div class="flex min-w-0 flex-1 items-center gap-2">
 <button type="button" aria-label="첨부 및 도구" aria-haspopup="dialog" aria-expanded={composerMenuOpen} bind:this={composerTrigger} popovertarget="chat-composer-menu" onkeydown={(event) => handleMenuKeydown(event, 'composer')} class="flex size-9 shrink-0 items-center justify-center rounded-full border border-neutral-200 text-lg hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:border-neutral-700 dark:hover:bg-neutral-800">+</button>
-<div id="chat-composer-menu" bind:this={composerMenu} popover="auto" role="dialog" tabindex="-1" aria-label="첨부 및 도구" onkeydown={(event) => handleMenuKeydown(event, 'composer')} ontoggle={(event) => handleMenuToggle('composer', event)} class="fixed inset-auto m-0 max-h-[min(70vh,32rem)] overflow-y-auto left-0 top-0 z-50 w-72 max-w-[calc(100vw-2rem)] rounded-[14px] border border-neutral-200 bg-white p-3 text-sm shadow-lg dark:border-neutral-700 dark:bg-neutral-900"><button type="button" disabled={!capabilities?.textAttachments?.supported || saving || readingFiles} class="min-h-11 w-full text-left disabled:opacity-50" onclick={() => { closeMenu('composer'); fileInput?.click(); }}>파일 첨부</button><button type="button" disabled class="min-h-11 w-full text-left opacity-50">도구</button><p class="text-xs text-neutral-600 dark:text-neutral-300">{#if capabilities?.textAttachments?.supported}일반 채팅은 TXT/MD 파일만 지원합니다. 최대 10개, 전체 1 MiB까지 첨부할 수 있습니다. 이미지는 아직 지원하지 않습니다.{:else}현재 서버는 일반 채팅 첨부를 지원하지 않습니다. 서버 업데이트가 필요합니다.{/if}</p><input bind:this={fileInput} class="sr-only" type="file" accept=".txt,.md,text/plain,text/markdown" multiple disabled={!capabilities?.textAttachments?.supported || saving || readingFiles} onchange={readSelectedFiles} /></div>
+<div id="chat-composer-menu" bind:this={composerMenu} popover="auto" role="dialog" tabindex="-1" aria-label="첨부 및 도구" onkeydown={(event) => handleMenuKeydown(event, 'composer')} ontoggle={(event) => handleMenuToggle('composer', event)} class="fixed inset-auto m-0 max-h-[min(70vh,32rem)] overflow-y-auto left-0 top-0 z-50 w-72 max-w-[calc(100vw-2rem)] rounded-[14px] border border-neutral-200 bg-white p-3 text-sm shadow-lg dark:border-neutral-700 dark:bg-neutral-900"><button type="button" disabled={!capabilities?.textAttachments?.supported || saving || readingFiles} class="min-h-11 w-full text-left disabled:opacity-50" onclick={() => { closeMenu('composer'); fileInput?.click(); }}>파일 첨부</button><p class="text-xs text-neutral-600 dark:text-neutral-300">{capabilities?.textAttachments?.supported ? 'TXT·MD · 최대 10개, 총 1 MiB' : '이 서버는 파일 첨부를 지원하지 않아요.'}</p><input bind:this={fileInput} class="sr-only" type="file" accept=".txt,.md,text/plain,text/markdown" multiple disabled={!capabilities?.textAttachments?.supported || saving || readingFiles} onchange={readSelectedFiles} /></div>
 <div class="min-w-0"><ModelSelect id="chat-response-model" bind:value={modelId} label="응답 모델" compact modelOptions={fleet.models} onselect={() => (selectedAccount = '')} disabled={saving || fleetLoading}>
 {#snippet menuFooter()}
 {#if modelAccounts.length || selectedAccount}
@@ -1219,17 +1244,10 @@ ui.drawerOpen = true;
 {/if}
 </div>
 </div>
-{#if !saving}
-<p class="min-w-0 break-words text-xs text-neutral-500" class:sr-only={!capabilityLoading && !capabilityError && completionConfigured}>
-{#if capabilityLoading}기능 상태 확인 중입니다. AI 요청은 상태 확인 뒤에 활성화됩니다.
-{:else if capabilityError}AI 상태를 확인할 수 없습니다. 저장만 하거나 상태를 다시 확인하세요.
-{:else if capabilities?.completion.configured}보내기는 메시지를 한 번 저장한 뒤 선택한 계정의 호스트에 AI 응답을 요청합니다.
-{:else}AI 응답을 사용할 수 없습니다. 저장만 하거나 서버 기능 상태를 다시 확인하세요.
-{/if}
-</p>
+{#if !saving && !capabilityLoading && (capabilityError || !completionConfigured)}
+<p role="status" class="px-1 text-xs text-neutral-600 dark:text-neutral-300">{capabilityError ? '채팅 연결 상태를 확인할 수 없어요.' : '현재 답변을 받을 수 없어요.'}</p>
 {/if}
 </form>
-<p class="mt-2 text-center text-[12px] text-neutral-600 dark:text-neutral-300">AI는 실수할 수 있어요. 중요한 내용은 다시 확인하세요.</p>
 </footer>
 {/if}
 {/if}
