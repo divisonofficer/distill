@@ -22,6 +22,8 @@ struct ChatCompleteRequest {
     request_id: Option<String>,
     #[serde(default)]
     account_id: Option<String>,
+    #[serde(default)]
+    library_bridge: Option<super::library_capture::BridgeCapability>,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +86,11 @@ impl ChatProgress {
         }
     }
 
+    fn show_activity(&mut self, text: String) {
+        self.text = text;
+        self.notify();
+    }
+
     fn notify(&mut self) {
         let params = serde_json::json!({
             "requestId": self.request_id,
@@ -101,7 +108,24 @@ impl ChatProgress {
     }
 }
 
+impl super::chat_completion_loop::Progress for ChatProgress {
+    fn push(&mut self, delta: &str) {
+        ChatProgress::push(self, delta);
+    }
+    fn show_activity(&mut self, text: String) {
+        ChatProgress::show_activity(self, text);
+    }
+    fn finish(&mut self) {
+        ChatProgress::finish(self);
+    }
+}
+
 fn validate(request: &ChatCompleteRequest) -> Result<(), acp::Error> {
+    if let Some(bridge) = &request.library_bridge {
+        bridge
+            .validate()
+            .map_err(|_| acp::Error::invalid_params().data("invalid local library capability"))?;
+    }
     if request.model_id.trim().is_empty() {
         return Err(acp::Error::invalid_params().data("modelId must not be empty"));
     }
@@ -143,6 +167,10 @@ pub(crate) async fn handle(agent: &MvpAgent, args: &acp::ExtRequest, scoped: boo
     let request: ChatCompleteRequest = parse_params(args)
         .map_err(|_| acp::Error::invalid_params().data("invalid chat completion params"))?;
     validate(&request)?;
+    if request.library_bridge.is_some() && !scoped {
+        return Err(acp::Error::invalid_params()
+            .data("library capability requires local account execution"));
+    }
     let mut progress = request
         .request_id
         .clone()
@@ -199,20 +227,19 @@ pub(crate) async fn handle(agent: &MvpAgent, args: &acp::ExtRequest, scoped: boo
 
     let client = crate::sampling::SamplingClient::new(sampling_config)
         .map_err(|_| acp::Error::internal_error().data("chat completion failed"))?;
-    let response = client
-        .conversation_collect_with_text(sampling_request, |delta| {
-            if let Some(progress) = progress.as_mut() {
-                progress.push(delta);
-            }
-        })
-        .await
-        .map_err(|_| acp::Error::internal_error().data("chat completion failed"))?;
-    if let Some(progress) = progress.as_mut() {
-        progress.finish();
-    }
+    let text = super::chat_completion_loop::run(
+        client,
+        sampling_request,
+        scoped.then(super::chat_tools::ChatTools::load),
+        progress
+            .as_mut()
+            .map(|p| p as &mut dyn super::chat_completion_loop::Progress),
+        request.library_bridge,
+    )
+    .await?;
     to_raw_response(&ChatCompleteResponse {
         model_id: request.model_id,
-        text: response.assistant_text(),
+        text,
     })
 }
 
@@ -226,6 +253,7 @@ mod tests {
             messages,
             request_id: None,
             account_id: None,
+            library_bridge: None,
         }
     }
 

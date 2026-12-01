@@ -71,6 +71,14 @@ pub trait ChatCompleter: Send + Sync {
         Box::pin(async { Err(CompletionError::Definitive) })
     }
 
+    fn complete_account_with_progress(
+        &self,
+        request: AccountCompletion,
+        _progress: watch::Sender<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
+        self.complete_for_account(request)
+    }
+
     fn complete_with_progress(
         &self,
         model_id: String,
@@ -79,34 +87,73 @@ pub trait ChatCompleter: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
         self.complete(model_id, messages)
     }
+
+    /// Only the locally-owned HTTP chat path calls this; peer account execution stays on
+    /// complete_account_with_progress and never gains access to the model host's library.
+    fn complete_local_account_with_library(
+        &self,
+        request: AccountCompletion,
+        progress: watch::Sender<String>,
+        _chat_id: String,
+        _message_id: String,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
+        self.complete_account_with_progress(request, progress)
+    }
 }
 
 pub struct AcpChatCompleter {
     keeper: Keeper,
+    library: Option<crate::library::LibraryStore>,
 }
 
 impl AcpChatCompleter {
     pub fn new(keeper: Keeper) -> Self {
-        Self { keeper }
+        Self {
+            keeper,
+            library: None,
+        }
     }
-}
 
-impl ChatCompleter for AcpChatCompleter {
-    fn complete_for_account(
+    pub fn with_library(mut self, library: crate::library::LibraryStore) -> Self {
+        self.library = Some(library);
+        self
+    }
+
+    fn account_completion(
         &self,
         request: AccountCompletion,
+        progress: watch::Sender<String>,
+        local_context: Option<(String, String)>,
     ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
         let keeper = self.keeper.clone();
+        let library = self.library.clone();
         Box::pin(async move {
-            let params = serde_json::to_value(request).map_err(|_| CompletionError::Definitive)?;
-            let result = keeper
-                .handle()
-                .request_with_timeout_classified(
-                    "_x.ai/chat/complete-account",
-                    params,
-                    COMPLETION_TIMEOUT,
-                )
-                .await;
+            let mut params =
+                serde_json::to_value(request).map_err(|_| CompletionError::Definitive)?;
+            let request_id = new_id().ok_or(CompletionError::Definitive)?;
+            params["requestId"] = serde_json::Value::String(request_id.clone());
+            // Scope the capability to this owner-validated local completion, not to account_id
+            // alone. Its guard remains alive across provider failure and closes on return.
+            let bridge = crate::library::chat_adapter::bridge::LocalBridge::for_local_completion(
+                library,
+                local_context,
+                request_id.clone(),
+            )
+            .await
+            .map_err(|_| CompletionError::Definitive)?;
+            if let Some(bridge) = &bridge {
+                params["libraryBridge"] = serde_json::to_value(&bridge.capability)
+                    .map_err(|_| CompletionError::Definitive)?;
+            }
+            let result = observe_completion(
+                &keeper,
+                "_x.ai/chat/complete-account",
+                params,
+                &request_id,
+                progress,
+            )
+            .await;
+            drop(bridge);
             if let Err(RequestFailure::Rejected(error)) = &result
                 && serde_json::from_str::<serde_json::Value>(error)
                     .ok()
@@ -117,6 +164,33 @@ impl ChatCompleter for AcpChatCompleter {
             }
             decode_acp_completion(result)
         })
+    }
+}
+
+impl ChatCompleter for AcpChatCompleter {
+    fn complete_for_account(
+        &self,
+        request: AccountCompletion,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
+        self.complete_account_with_progress(request, watch::channel(String::new()).0)
+    }
+
+    fn complete_account_with_progress(
+        &self,
+        request: AccountCompletion,
+        progress: watch::Sender<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
+        self.account_completion(request, progress, None)
+    }
+
+    fn complete_local_account_with_library(
+        &self,
+        request: AccountCompletion,
+        progress: watch::Sender<String>,
+        chat_id: String,
+        message_id: String,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
+        self.account_completion(request, progress, Some((chat_id, message_id)))
     }
 
     fn complete(
@@ -143,7 +217,6 @@ impl ChatCompleter for AcpChatCompleter {
     ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
         let keeper = self.keeper.clone();
         Box::pin(async move {
-            let mut notifications = keeper.chat_progress();
             let Some(request_id) = new_id() else {
                 return Err(CompletionError::Definitive);
             };
@@ -152,31 +225,47 @@ impl ChatCompleter for AcpChatCompleter {
                 "messages": messages,
                 "requestId": request_id,
             });
-            let handle = keeper.handle();
-            let request = handle.request_with_timeout_classified(
-                "_x.ai/chat/complete",
-                params,
-                COMPLETION_TIMEOUT,
-            );
-            tokio::pin!(request);
-            loop {
-                tokio::select! {
-                    result = &mut request => return decode_acp_completion(result),
-                    notification = notifications.recv() => match notification {
-                        Ok(notification)
-                            if notification.request_id == request_id
-                                && notification.text.len() <= MAX_CHAT_PROGRESS_BYTES =>
-                        {
-                            progress.send_replace(notification.text);
-                        }
-                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    }
-                }
-            }
-            decode_acp_completion(request.await)
+            decode_acp_completion(
+                observe_completion(
+                    &keeper,
+                    "_x.ai/chat/complete",
+                    params,
+                    &request_id,
+                    progress,
+                )
+                .await,
+            )
         })
     }
+}
+
+async fn observe_completion(
+    keeper: &Keeper,
+    method: &str,
+    params: serde_json::Value,
+    request_id: &str,
+    progress: watch::Sender<String>,
+) -> Result<serde_json::Value, RequestFailure> {
+    let mut notifications = keeper.chat_progress();
+    let handle = keeper.handle();
+    let request = handle.request_with_timeout_classified(method, params, COMPLETION_TIMEOUT);
+    tokio::pin!(request);
+    loop {
+        tokio::select! {
+            result = &mut request => return result,
+            notification = notifications.recv() => match notification {
+                Ok(notification)
+                    if notification.request_id == request_id
+                        && notification.text.len() <= MAX_CHAT_PROGRESS_BYTES =>
+                {
+                    progress.send_replace(notification.text);
+                }
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }
+    request.await
 }
 
 fn decode_acp_completion(
@@ -941,7 +1030,16 @@ async fn complete_message(
             };
             match (request.peer_node_id, peer_sync) {
                 (Some(node_id), Some(sync)) => sync.complete_on_peer(&node_id, request_body).await,
-                (None, _) => completer.complete_for_account(request_body).await,
+                (None, _) => {
+                    completer
+                        .complete_local_account_with_library(
+                            request_body,
+                            progress_tx,
+                            operation_chat_id.clone(),
+                            operation_message_id.clone(),
+                        )
+                        .await
+                }
                 _ => Err(CompletionError::Definitive),
             }
         } else {
