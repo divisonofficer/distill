@@ -87,15 +87,83 @@ pub trait ChatCompleter: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
         self.complete(model_id, messages)
     }
+
+    /// Only the locally-owned HTTP chat path calls this; peer account execution stays on
+    /// complete_account_with_progress and never gains access to the model host's library.
+    fn complete_local_account_with_library(
+        &self,
+        request: AccountCompletion,
+        progress: watch::Sender<String>,
+        _chat_id: String,
+        _message_id: String,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
+        self.complete_account_with_progress(request, progress)
+    }
 }
 
 pub struct AcpChatCompleter {
     keeper: Keeper,
+    library: Option<crate::library::LibraryStore>,
 }
 
 impl AcpChatCompleter {
     pub fn new(keeper: Keeper) -> Self {
-        Self { keeper }
+        Self {
+            keeper,
+            library: None,
+        }
+    }
+
+    pub fn with_library(mut self, library: crate::library::LibraryStore) -> Self {
+        self.library = Some(library);
+        self
+    }
+
+    fn account_completion(
+        &self,
+        request: AccountCompletion,
+        progress: watch::Sender<String>,
+        local_context: Option<(String, String)>,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
+        let keeper = self.keeper.clone();
+        let library = self.library.clone();
+        Box::pin(async move {
+            let mut params =
+                serde_json::to_value(request).map_err(|_| CompletionError::Definitive)?;
+            let request_id = new_id().ok_or(CompletionError::Definitive)?;
+            params["requestId"] = serde_json::Value::String(request_id.clone());
+            // Scope the capability to this owner-validated local completion, not to account_id
+            // alone. Its guard remains alive across provider failure and closes on return.
+            let bridge = crate::library::chat_adapter::bridge::LocalBridge::for_local_completion(
+                library,
+                local_context,
+                request_id.clone(),
+            )
+            .await
+            .map_err(|_| CompletionError::Definitive)?;
+            if let Some(bridge) = &bridge {
+                params["libraryBridge"] = serde_json::to_value(&bridge.capability)
+                    .map_err(|_| CompletionError::Definitive)?;
+            }
+            let result = observe_completion(
+                &keeper,
+                "_x.ai/chat/complete-account",
+                params,
+                &request_id,
+                progress,
+            )
+            .await;
+            drop(bridge);
+            if let Err(RequestFailure::Rejected(error)) = &result
+                && serde_json::from_str::<serde_json::Value>(error)
+                    .ok()
+                    .and_then(|value| value["code"].as_i64())
+                    .is_some_and(|code| matches!(code, -32601 | -32602))
+            {
+                return Err(CompletionError::Definitive);
+            }
+            decode_acp_completion(result)
+        })
     }
 }
 
@@ -112,30 +180,17 @@ impl ChatCompleter for AcpChatCompleter {
         request: AccountCompletion,
         progress: watch::Sender<String>,
     ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
-        let keeper = self.keeper.clone();
-        Box::pin(async move {
-            let mut params =
-                serde_json::to_value(request).map_err(|_| CompletionError::Definitive)?;
-            let request_id = new_id().ok_or(CompletionError::Definitive)?;
-            params["requestId"] = serde_json::Value::String(request_id.clone());
-            let result = observe_completion(
-                &keeper,
-                "_x.ai/chat/complete-account",
-                params,
-                &request_id,
-                progress,
-            )
-            .await;
-            if let Err(RequestFailure::Rejected(error)) = &result
-                && serde_json::from_str::<serde_json::Value>(error)
-                    .ok()
-                    .and_then(|value| value["code"].as_i64())
-                    .is_some_and(|code| matches!(code, -32601 | -32602))
-            {
-                return Err(CompletionError::Definitive);
-            }
-            decode_acp_completion(result)
-        })
+        self.account_completion(request, progress, None)
+    }
+
+    fn complete_local_account_with_library(
+        &self,
+        request: AccountCompletion,
+        progress: watch::Sender<String>,
+        chat_id: String,
+        message_id: String,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
+        self.account_completion(request, progress, Some((chat_id, message_id)))
     }
 
     fn complete(
@@ -971,7 +1026,12 @@ async fn complete_message(
                 (Some(node_id), Some(sync)) => sync.complete_on_peer(&node_id, request_body).await,
                 (None, _) => {
                     completer
-                        .complete_account_with_progress(request_body, progress_tx)
+                        .complete_local_account_with_library(
+                            request_body,
+                            progress_tx,
+                            operation_chat_id.clone(),
+                            operation_message_id.clone(),
+                        )
                         .await
                 }
                 _ => Err(CompletionError::Definitive),

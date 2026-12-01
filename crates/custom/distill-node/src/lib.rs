@@ -19,6 +19,8 @@ pub mod fleet;
 pub mod guard;
 pub mod interaction;
 pub mod keeper;
+pub mod library;
+mod library_pdf;
 pub mod listen;
 pub mod models;
 pub mod ports;
@@ -123,8 +125,9 @@ pub async fn run(mut cfg: NodeConfig) -> anyhow::Result<()> {
         cfg.untrusted_origin.clone().unwrap_or_default(),
     )?;
     let peer_sync = Some(sync);
+    let library_store = library::LibraryStore::open(cfg.state_dir.join("library"))?;
     let completion: Arc<dyn chats::ChatCompleter> =
-        Arc::new(chats::AcpChatCompleter::new(keeper.clone()));
+        Arc::new(chats::AcpChatCompleter::new(keeper.clone()).with_library(library_store.clone()));
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let mut background = tokio::task::JoinSet::new();
     if let Some(sync) = peer_sync.clone() {
@@ -205,6 +208,8 @@ pub async fn run(mut cfg: NodeConfig) -> anyhow::Result<()> {
             bindings,
             gateway,
             connections: Some(connections),
+            library: Some(library_store),
+            library_pdf: Some(library_pdf::PdfService::new()?),
         },
     );
     let resolver: untrusted::CwdResolver = {
@@ -294,6 +299,8 @@ pub fn trusted_router_with_chat_services(
 #[derive(Default)]
 struct WebConfig {
     connections: Option<connections::Connections>,
+    library: Option<library::LibraryStore>,
+    library_pdf: Option<library_pdf::PdfService>,
     untrusted_origin: Option<String>,
     blocked_ports: ports::PortPolicy,
     research: Option<research::ResearchService>,
@@ -364,6 +371,8 @@ fn trusted_services_router(
         ),
     );
     let guarded = Router::new()
+        .merge(web.library.map(library::router).unwrap_or_default())
+        .merge(web.library_pdf.map(library_pdf::router).unwrap_or_default())
         .merge(chat)
         .merge(dashboard)
         .merge(research_project::routes(research.clone()))

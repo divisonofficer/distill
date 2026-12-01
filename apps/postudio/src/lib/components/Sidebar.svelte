@@ -235,6 +235,7 @@ return origin && origin !== (typeof location === 'undefined' ? '' : location.ori
 
 <section aria-label="연구" class="flex shrink-0 flex-col px-3 pt-2">
 <h2 class="px-2 py-1 text-xs font-semibold text-neutral-500">연구</h2>
+<a href="/library" onclick={close} aria-current={page.url.pathname === '/library' ? 'page' : undefined} class={['flex h-9 items-center gap-2 rounded-lg px-3 text-sm text-neutral-700 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:text-neutral-300 dark:hover:bg-neutral-800', page.url.pathname === '/library' && 'bg-neutral-200 dark:bg-neutral-800']}><Icon name="book" class="size-4 shrink-0" />논문 서재</a>
 <a href="/research{board.origin ? `?host=${encodeURIComponent(board.origin)}` : ''}" onclick={close} aria-current={page.url.pathname.startsWith('/research') ? 'page' : undefined} class={['flex h-9 items-center gap-2 rounded-lg px-3 text-sm text-neutral-700 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:text-neutral-300 dark:hover:bg-neutral-800', page.url.pathname.startsWith('/research') && 'bg-neutral-200 dark:bg-neutral-800']}><Icon name="book" class="size-4 shrink-0" />연구 워크스페이스</a>
 </section>
 

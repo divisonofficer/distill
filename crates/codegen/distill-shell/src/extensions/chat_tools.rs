@@ -58,12 +58,17 @@ pub(super) struct Output {
 
 impl ChatTools {
     pub(super) fn load() -> Self {
-        Self {
-            orx: std::env::var_os("POSTUDIO_OPENRESEARCH_BIN").filter(|path| !path.is_empty()),
-            brave: std::env::var("POSTUDIO_BRAVE_SEARCH_API_KEY")
+        Self::configured(
+            std::env::var_os("POSTUDIO_OPENRESEARCH_BIN").filter(|path| !path.is_empty()),
+            std::env::var("POSTUDIO_BRAVE_SEARCH_API_KEY")
                 .ok()
                 .filter(|key| !key.trim().is_empty()),
-        }
+        )
+    }
+
+    /// Explicit sources also permit offline fixtures without mutating process-global env.
+    pub(super) fn configured(orx: Option<OsString>, brave: Option<String>) -> Self {
+        Self { orx, brave }
     }
 
     pub(super) fn specs(&self) -> Vec<ToolSpec> {
