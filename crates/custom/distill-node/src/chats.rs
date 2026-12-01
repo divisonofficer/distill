@@ -561,6 +561,12 @@ async fn list_chats(State(state): State<ChatState>) -> Response {
         .store
         .conversations()
         .into_iter()
+        .filter(|conversation| {
+            conversation
+                .messages
+                .iter()
+                .any(|message| message.role == "assistant")
+        })
         .filter_map(|conversation| {
             conversation.title.map(|title| ChatSummary {
                 chat_id: conversation.chat_id,
