@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::chat_store::{Envelope, MAX_TEXT_BYTES, Store};
+use crate::library::LibraryStore;
+mod library_peer;
 use crate::chats::{
     AccountCompletion, COMPLETION_TIMEOUT, ChatCompleter, CompletionError, CompletionResult,
 };
@@ -441,31 +443,36 @@ impl PeerSync {
     }
 
     fn authenticate(snapshot: &PeerSnapshot, headers: &HeaderMap) -> bool {
+        Self::authenticated_peer(snapshot, headers).is_some()
+    }
+
+    fn authenticated_peer<'a>(snapshot: &'a PeerSnapshot, headers: &HeaderMap) -> Option<&'a Peer> {
         let Some(value) = headers
             .get(AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
         else {
-            return false;
+            return None;
         };
-        let Some(token) = value.strip_prefix("Bearer ") else {
-            return false;
-        };
+        let token = value.strip_prefix("Bearer ")?;
         if !valid_token(token) {
-            return false;
+            return None;
         }
         let supplied_key = HmacKey::new(HMAC_SHA256, token.as_bytes());
-        let mut matched = 0_u8;
+        let mut matched = None;
+        let mut count = 0;
         for peer in &snapshot.peers {
-            matched |= u8::from(
-                hmac_verify(
-                    &supplied_key,
-                    b"distill-chat-sync-auth-v1",
-                    &peer.incoming_token_tag,
-                )
-                .is_ok(),
-            );
+            if hmac_verify(
+                &supplied_key,
+                b"distill-chat-sync-auth-v1",
+                &peer.incoming_token_tag,
+            )
+            .is_ok()
+            {
+                matched = Some(peer);
+                count += 1;
+            }
         }
-        matched == 1
+        matched.filter(|_| count == 1)
     }
 }
 

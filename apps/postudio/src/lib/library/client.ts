@@ -77,6 +77,27 @@ export function pdfUrl(arxivId: string | null): string | null {
  return arxivId && /^\d{4}\.\d{4,5}(?:v[1-9]\d*)?$/.test(arxivId)
   ? `/api/library/pdf/arxiv/${encodeURIComponent(arxivId)}` : null;
 }
+export function paperViewerLink(value: string): string | undefined {
+ try {
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || !['arxiv.org', 'www.arxiv.org', 'alphaxiv.org', 'www.alphaxiv.org'].includes(url.hostname)) return;
+  const id = /^\/(?:abs|pdf|html)\/(\d{4}\.\d{4,5}(?:v[1-9]\d*)?)(?:\.pdf)?\/?$/.exec(url.pathname)?.[1];
+  if (id && id.length <= 32) return `/library?arxiv=${encodeURIComponent(id)}`;
+ } catch { /* Leave non-paper links unchanged. */ }
+}
+
+/** Opening an older chat citation must not create an unverified library record. */
+export async function paperForViewer(client: LibraryClient, id: string): Promise<PaperSummary | null> {
+ if (!pdfUrl(id) || id.length > 32) return null;
+ const canonical = id.replace(/v[1-9]\d*$/, '');
+ try {
+  const { papers } = await client.list({ q: canonical, limit: 50 });
+  const match = papers.find((paper) => paper.arxivId?.replace(/v[1-9]\d*$/, '') === canonical);
+  if (match) return { ...match, arxivId: id };
+ } catch { /* The verified public-ID reader can still try the same-origin PDF endpoint. */ }
+ return { paperId: `preview:${id}`, title: `arXiv ${id}`, arxivId: id, authors: [], doi: null, publishedAt: null, venue: null, sourceUrl: `https://arxiv.org/abs/${id}`, saved: false, lastActivityAtUnixMs: 0 };
+}
+
 export function safeSourceUrl(value: string | null): string | null {
  if (!value) return null;
  try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password ? url.href : null; } catch { return null; }

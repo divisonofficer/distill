@@ -26,14 +26,15 @@ test('work route has no shell header and pane owns responsive navigation control
  assert.match(layoutSource, /page\.route\.id !== '\/s\/\[id\]' && page\.route\.id !== '\/c\/\[id\]'/);
  assert.doesNotMatch(layoutSource, /workContext|sessionOrigin/);
  assert.match(source, /class="mobile-menu"[^>]*aria-label="메뉴 열기"[^>]*onclick=\{\(\) => \(ui\.drawerOpen = true\)\}/);
- assert.match(source, /class="desktop-sidebar"[^>]*aria-label="사이드바 펼치기"[^>]*onclick=\{\(\) => ui\.toggleSidebar\(\)\}/);
+ assert.doesNotMatch(source, /desktop-sidebar|ui\.toggleSidebar/);
+ assert.match(layoutSource, /desktop && ui\.sidebarCompact/);
+ assert.match(sidebarSource, /aria-label="사이드바 펼치기"[^\n]*ui\.toggleSidebar/);
  assert.match(source, /<span class="navigation-controls" role="presentation"><button class="mobile-menu"/);
- assert.match(source, /index === 0 && ui\.sidebarHidden/);
  assert.match(source, /<strong>작업 그룹 \{index \+ 1\}<\/strong>/);
  assert.match(source, /\.navigation-controls \.mobile-menu\{display:none\}/);
  assert.ok(source.indexOf('class="navigation-controls"') < source.indexOf('class="tabstrip"'));
  assert.match(source, /<\/div><button class="add"/);
- assert.match(source, /@media\(min-width:1024px\)\{\.navigation-controls \.mobile-menu\{display:none\}\.desktop-sidebar\{display:flex\}\}/);
+ assert.match(source, /@media\(min-width:1024px\)\{\.navigation-controls \.mobile-menu\{display:none\}\}/);
  assert.match(sidebarSource, /워크스페이스/);
  assert.match(sidebarSource, /\/artifacts/);
 });
@@ -41,7 +42,7 @@ test('work route has no shell header and pane owns responsive navigation control
 test('loading route keeps navigation available without shell workspace header', async () => {
  const route = await readFile(new URL('../src/routes/s/[id]/+page.svelte', import.meta.url), 'utf8');
  assert.match(route, /{:else}<div class="flex min-h-0 flex-1 flex-col"><nav[^]*aria-label="탐색"[^]*aria-label="메뉴 열기"[^]*ui\.drawerOpen = true/);
- assert.match(route, /aria-label="사이드바 펼치기"[^]*ui\.toggleSidebar\(\)/);
+ assert.doesNotMatch(route, /ui\.toggleSidebar/);
  assert.match(route, /작업공간을 불러오는 중입니다/);
  assert.doesNotMatch(route, /워크스페이스 정보|아티팩트/);
 });

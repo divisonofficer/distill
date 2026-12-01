@@ -8,10 +8,12 @@ const require = createRequire(new URL('../package.json', import.meta.url));
 const { createServer, build } = require('vite');
 const { svelte } = require('@sveltejs/vite-plugin-svelte');
 const root = new URL('..', import.meta.url).pathname;
-let vite, api, fixtures, bundle;
+let vite, api, fixtures, bundle, paperContext, reader;
 before(async () => {
  vite = await createServer({ root, configFile: false, plugins: [svelte()], server: { middlewareMode: true }, appType: 'custom' });
  api = await vite.ssrLoadModule('/src/lib/library/client.ts');
+ paperContext = await vite.ssrLoadModule('/src/lib/library/chat-paper-context.ts');
+ reader = await vite.ssrLoadModule('/src/lib/library/chat-reader.ts');
  fixtures = await vite.ssrLoadModule('/src/lib/library/fixture.ts');
  const temp = await mkdtemp(resolve(root, 'tests/.library-test-'));
  try {
@@ -22,6 +24,63 @@ before(async () => {
  } finally { await rm(temp, { recursive: true, force: true }); }
 });
 after(async () => { await vite?.close(); });
+
+test('chat viewer persists only validated per-tab document and position on refresh', () => {
+ const contents = new Map();
+ const tab = Object.assign(new EventTarget(), { sessionStorage: {
+  getItem: key => contents.get(key) ?? null,
+  setItem: (key, value) => contents.set(key, value),
+  removeItem: key => contents.delete(key),
+ }});
+ const paper = { arxivId: '2511.04831', title: 'Isaac Lab' };
+ const location = {...paper, pdfFingerprint:'0123456789abcdef', page:6, zoom:1.4, scrollTop:250, layout:'two', fit:false, scrollRatio:.4};
+ const dispose = reader.persistChatReader(tab);
+ reader.showChatPaper(paper, 'paper', location);
+ reader.chatReader.update(state => ({...state, selection:{chatId:'chat-id', anchor:{text:'private excerpt'}}}));
+ tab.dispatchEvent(new Event('pagehide'));
+ assert.doesNotMatch([...contents.values()][0], /private excerpt|chat-id/);
+ dispose();
+ reader.closeChatPaper();
+ const stop = reader.persistChatReader(tab);
+ let restored;
+ const unsubscribe = reader.chatReader.subscribe(value => { restored = value; });
+ assert.equal(restored.panel, 'paper');
+ assert.equal(restored.location.page, 6);
+ assert.equal(restored.location.scrollRatio, .4);
+ assert.equal(restored.selection, null);
+ assert.equal(reader.readChatReaderSnapshot({paper:{...paper, arxivId:'https://example.com'}}), null);
+ reader.closeChatPaper();
+ stop(); unsubscribe();
+ assert.equal(contents.size, 0);
+});
+
+test('viewer context includes the current arXiv ID and only matching selected text', () => {
+ const paper = { arxivId: '2511.04831', title: 'Isaac Lab' };
+ const selected = { arxivId: paper.arxivId, page: 4, pdfFingerprint: '0123456789abcdef', text: 'This experiment uses a real robot.' };
+ const context = paperContext.chatPaperAttachment(paper, selected);
+ assert.match(context.text, /arXiv ID: 2511\.04831/);
+ assert.match(context.text, /POSTUDIO_PDF_SELECTION_V1 4/);
+ assert.deepEqual(paperContext.selectedPaperEvidence([context]), { ...paper, page: 4, fingerprint: selected.pdfFingerprint, quote: selected.text });
+ assert.deepEqual(paperContext.splitPaperEvidence('답변\n[[POSTUDIO_PDF_EVIDENCE_1]]\n다음 문장'), {body:'답변\n다음 문장', used:true});
+ assert.equal(paperContext.selectedPaperEvidence([{...context, name:'unrelated.txt'}]), null);
+ assert.match(context.text, /does not provide the full PDF/);
+ assert.doesNotMatch(paperContext.chatPaperAttachment(paper, { ...selected, arxivId: '1706.03762' }).text, /real robot/);
+ assert.doesNotMatch(paperContext.chatPaperAttachment(paper, null).text, /PDF page 4/);
+ assert.equal(paperContext.chatPaperAttachment({ ...paper, arxivId: 'https://elsewhere.example' }, null), null);
+});
+
+test('official paper citations open the app reader without creating a record', async () => {
+ assert.equal(api.paperViewerLink('https://www.alphaxiv.org/abs/1706.03762v2?from=chat'), '/library?arxiv=1706.03762v2');
+ assert.equal(api.paperViewerLink('https://arxiv.org/pdf/1706.03762.pdf'), '/library?arxiv=1706.03762');
+ assert.equal(api.paperViewerLink('https://arxiv.org.example.com/abs/1706.03762'), undefined);
+ assert.equal(api.paperViewerLink('https://arxiv.org/abs/not-an-id'), undefined);
+ const local = await api.paperForViewer(fixtures.fixtureLibraryClient(), '1706.03762v2');
+ assert.equal(local.paperId, 'fixture-attention');
+ assert.equal(local.arxivId, '1706.03762v2');
+ const preview = await api.paperForViewer(fixtures.fixtureLibraryClient(), '2511.04831');
+ assert.equal(preview.paperId, 'preview:2511.04831');
+ assert.equal(preview.saved, false);
+});
 
 test('real client uses guarded same-origin contract, opaque IDs, query/cursor and ordered unique batch', async () => {
  const calls = [];
@@ -94,7 +153,7 @@ test('browser renders local fixture notice, removable batch confirmation, partia
  try {
   await view.settle();
   assert.match(view.document.body.textContent, /예시 데이터/);
-  assert.match(view.document.body.textContent, /동기화 미연결/);
+  assert.match(view.document.body.textContent, /제목·저자·식별자로 검색/);
   assert.equal(view.document.querySelectorAll('.papers li').length, 3);
   for (const input of view.document.querySelectorAll('.papers input')) input.click();
   await view.settle();

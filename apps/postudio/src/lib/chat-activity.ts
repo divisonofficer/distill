@@ -1,6 +1,6 @@
 export type ChatSource = { title: string; url: string; date?: string; citation?: string };
 export type SearchActivity = { label: string; status: string; hits: ChatSource[] };
-const heading = /^\*\*(alphaXiv 논문 검색|Brave 웹 검색|막대 차트|논문 본문 읽기|논문 원문 그림)(?:: (결과 \d+건|검색을 완료하지 못함|본문 발췌 확인|본문을 가져오지 못함|그림 \d+ 표시|그림 \d+개 확인|그림을 가져오지 못함)| (실행 중…))\*\*$/;
+const heading = /^\*\*(alphaXiv 논문 검색|Brave 웹 검색|막대 차트|논문 본문 읽기|논문 원문 그림)(?:: (결과 \d+건|검색을 완료하지 못함|본문 발췌 확인|본문을 가져오지 못함|그림 \d+ 표시|그림 \d+개 확인|답변당 3개까지 표시|그림을 가져오지 못함)| (실행 중…))\*\*$/;
 const hit = /^- \[([^\]\n]{1,160})\]\(<([^<>\s]{1,2048})>\)(?: · ([^\r\n]{1,150}))?$/;
 
 // Strict adapter for the current server's receipt format. Ordinary Markdown stays untouched.

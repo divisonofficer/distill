@@ -131,6 +131,14 @@ pub async fn run(mut cfg: NodeConfig) -> anyhow::Result<()> {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let mut background = tokio::task::JoinSet::new();
     if let Some(sync) = peer_sync.clone() {
+        let library = library_store.clone();
+        let library_shutdown = shutdown_rx.clone();
+        let library_sync = sync.clone();
+        background.spawn(async move {
+            library_sync
+                .run_library_sync(library, library_shutdown)
+                .await
+        });
         background.spawn(async move { sync.run(shutdown_rx).await });
     }
     background.spawn(notify_needs_input(keeper.clone(), push.clone()));
@@ -370,7 +378,13 @@ fn trusted_services_router(
             },
         ),
     );
+    let (sharing_owner, sharing_peer) = peer_sync
+        .as_ref()
+        .zip(web.library.as_ref())
+        .map(|(sync, store)| sync.library_routes(store.clone()))
+        .unwrap_or_default();
     let guarded = Router::new()
+        .merge(sharing_owner)
         .merge(web.library.map(library::router).unwrap_or_default())
         .merge(web.library_pdf.map(library_pdf::router).unwrap_or_default())
         .merge(chat)
@@ -409,7 +423,7 @@ fn trusted_services_router(
         .merge(guarded)
         .merge(private);
     if let Some(peer_sync) = peer_sync {
-        app = app.merge(peer_sync.routes());
+        app = app.merge(peer_sync.routes()).merge(sharing_peer);
         if let Some(completion) = completion {
             app = app.merge(peer_sync.completion_routes(completion));
         }
@@ -482,7 +496,7 @@ fn content_type(path: &Path) -> &'static str {
         .map(str::to_ascii_lowercase);
     match ext.as_deref() {
         Some("html") => "text/html; charset=utf-8",
-        Some("js") => "text/javascript; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
@@ -491,6 +505,30 @@ fn content_type(path: &Path) -> &'static str {
         Some("ico") => "image/x-icon",
         Some("txt") => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod web_asset_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pdf_worker_is_served_as_a_javascript_module() {
+        let root = tempfile::tempdir().unwrap();
+        let name = "pdf.worker.min.test.mjs";
+        tokio::fs::write(root.path().join(name), "export {};")
+            .await
+            .unwrap();
+        let request = Request::builder()
+            .uri(format!("/{name}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = serve_web(Some(root.path()), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/javascript; charset=utf-8"
+        );
     }
 }
 

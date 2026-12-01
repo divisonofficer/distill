@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-const MAX_PDF: usize = 32 * 1024 * 1024;
+const MAX_PDF: usize = 64 * 1024 * 1024;
 const MAX_CACHE: usize = 64 * 1024 * 1024;
 const MAX_CACHE_ENTRIES: usize = 8;
 const CACHE_TTL: Duration = Duration::from_secs(3600);

@@ -2,12 +2,13 @@
  import { onMount } from 'svelte';
  import { page } from '$app/state';
  import LibraryBrowser from '$lib/components/library/LibraryBrowser.svelte';
- import { libraryClient, safeSourceUrl, type PaperSummary } from '$lib/library/client';
+ import { libraryClient, paperForViewer, safeSourceUrl, type PaperSummary } from '$lib/library/client';
  import PaperReader from '$lib/components/library/reader/PaperReader.svelte';
  import ReferenceLookup from '$lib/components/library/references/ReferenceLookup.svelte';
  import type { PaperSelectionAnchor, ReaderLocation } from '$lib/components/library/reader/reader-state';
  import { pushReader, backReader, navigationSnapshot, readNavigation, type ReaderFrame } from '$lib/library/reference-navigation';
  import { fixtureLibraryClient } from '$lib/library/fixture';
+ import { chatReader, showChatPaper, trackChatPaper } from '$lib/library/chat-reader';
  let frames = $state.raw<ReaderFrame[]>([]);
  const openedPaper = $derived(frames.at(-1)?.paper ?? null);
  const currentLocation = $derived(frames.at(-1)?.location ?? null);
@@ -19,13 +20,21 @@
  const fixture = $derived(import.meta.env.DEV && page.url.searchParams.get('fixture') === '1');
  const client = $derived(fixture ? fixtureLibraryClient() : libraryClient());
  const storageKey = 'postudio:library-reference-navigation:v1';
- function openPdf(paper: PaperSummary) { navigationRevision++; frames = pushReader(frames, paper); mobilePanel = 'paper'; openError = ''; }
- function closePdf() { navigationRevision++; frames = []; selection = null; mobilePanel = 'library'; }
- function goBack() { navigationRevision++; frames = backReader(frames); mobilePanel = frames.length ? 'paper' : 'library'; }
+ function pinFrame(frame: ReaderFrame | undefined) {
+  if (!fixture && frame?.paper.arxivId) showChatPaper({ arxivId: frame.paper.arxivId, title: frame.paper.title }, 'chat', frame.location);
+ }
+ function openPdf(paper: PaperSummary) { navigationRevision++; frames = pushReader(frames, paper); pinFrame(frames.at(-1)); mobilePanel = 'paper'; openError = ''; }
+ function closePdf() {
+  const id = openedPaper?.arxivId;
+  chatReader.update(state => id && state.paper?.arxivId === id ? {paper:null, location:null, panel:'chat', excludedChat:null, selection:null} : state);
+  navigationRevision++; frames = []; selection = null; mobilePanel = 'library';
+ }
+ function goBack() { navigationRevision++; frames = backReader(frames); pinFrame(frames.at(-1)); mobilePanel = frames.length ? 'paper' : 'library'; }
  function trackPosition(location: ReaderLocation) {
   const frame = frames.at(-1);
   if (!frame || frame.paper.arxivId !== location.arxivId) return;
   frames = [...frames.slice(0, -1), { paper: frame.paper, location }];
+  if (!fixture) trackChatPaper(location);
  }
  function selectedReference(anchor: PaperSelectionAnchor) { selection = anchor; mobilePanel = 'library'; }
  async function openReference(paperId: string) {
@@ -42,6 +51,16 @@
   const revision = navigationRevision;
   async function restore() {
    try {
+    const arxiv = page.url.searchParams.get('arxiv');
+    if (!fixture && arxiv) {
+     opening = true;
+     const paper = await paperForViewer(client, arxiv);
+     if (!cancelled && revision === navigationRevision) {
+      if (paper) openPdf(paper);
+      else openError = '이 arXiv 식별자는 PDF 뷰어에서 열 수 없어요.';
+     }
+     return;
+    }
     const saved = readNavigation(JSON.parse(sessionStorage.getItem(storageKey) ?? 'null'));
     if (!fixture && saved?.frames.length) {
      // Reauthorize every persisted opaque ID; never trust persisted bibliographic labels.
@@ -49,13 +68,13 @@
      if (!cancelled && revision === navigationRevision) { frames = details; mobilePanel = saved.mobilePanel; }
     }
    } catch { /* Missing/unauthorized records or disabled session storage: keep the live library. */ }
-   finally { if (!cancelled) restored = true; }
+   finally { if (!cancelled) { opening = false; restored = true; } }
   }
   void restore();
   return () => { cancelled = true; };
  });
  $effect(() => {
-  if (!restored || fixture) return;
+  if (!restored || fixture || frames.some(({ paper }) => paper.paperId.startsWith('preview:'))) return;
   try { sessionStorage.setItem(storageKey, JSON.stringify(navigationSnapshot(frames, mobilePanel))); } catch { /* Best effort, this tab only. */ }
  });
 </script>
@@ -63,8 +82,8 @@
 <svelte:head><title>논문 서재 · Postudio</title></svelte:head>
 <div class="flex min-h-0 min-w-0 flex-1 flex-col">
  {#if openedPaper}
-  <nav aria-label="Reference reader navigation" class="flex flex-wrap items-center gap-2 border-b border-neutral-200 px-3 py-1 dark:border-neutral-800">
-   <button type="button" disabled={frames.length < 2 || opening} class="min-h-10 rounded border px-3 disabled:opacity-40" onclick={goBack}>← Previous paper ({Math.max(0, frames.length - 1)})</button>
+  <nav aria-label="논문 뷰어 이동" class="flex flex-wrap items-center gap-2 border-b border-neutral-200 px-3 py-1 dark:border-neutral-800">
+   {#if frames.length > 1}<button type="button" disabled={opening} class="min-h-10 shrink-0 rounded border px-3 disabled:opacity-40" onclick={goBack}>← 이전 논문</button>{/if}
    <span class="min-w-0 flex-1 truncate text-sm">{openedPaper.title}</span>
    <div class="flex gap-2 lg:hidden">
     <button type="button" aria-pressed={mobilePanel === 'library'} class="min-h-10 rounded px-3 aria-pressed:bg-neutral-200 dark:aria-pressed:bg-neutral-800" onclick={() => (mobilePanel = 'library')}>서재 / 참고문헌</button>
@@ -72,6 +91,7 @@
    </div>
   </nav>
  {/if}
+ {#if opening && !openedPaper}<p role="status" class="p-3">논문을 여는 중이에요.</p>{/if}
  {#if openError}<p role="alert" class="p-3">{openError}</p>{/if}
  <div class="flex min-h-0 min-w-0 flex-1">
   <div class={['min-h-0 min-w-0 flex-1 overflow-y-auto', openedPaper && mobilePanel === 'paper' && 'hidden lg:block']}>
@@ -86,7 +106,7 @@
    <div class={['min-h-0 min-w-0 w-full border-l border-neutral-200 lg:w-[55%] dark:border-neutral-800', mobilePanel !== 'paper' && 'hidden lg:block']}>
     {#key openedPaper.paperId}
      {#if openedPaper.arxivId}
-      <PaperReader arxivId={openedPaper.arxivId} title={openedPaper.title} initialLocation={currentLocation} onposition={trackPosition} onselect={selectedReference} onclose={closePdf} />
+      <PaperReader arxivId={openedPaper.arxivId} title={openedPaper.title} initialLocation={currentLocation} onposition={trackPosition} onselect={selectedReference} onopenreference={openReference} onclose={closePdf} />
      {:else}
       <section aria-label="Reference metadata without PDF" class="p-4">
        <h2 class="font-semibold">{openedPaper.title}</h2><p>{openedPaper.authors.join(', ')}</p>

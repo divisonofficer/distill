@@ -6,11 +6,11 @@
  import { resolveReference, type ReferenceResolution } from '$lib/library/client';
  import type { PaperSelectionAnchor } from '../reader/reader-state';
  import type { ReferenceSearchDraft } from './reference-draft.js';
- let { selection, onopen, onclose }: { selection: PaperSelectionAnchor; onopen: (paperId: string) => void; onclose: () => void } = $props();
+ let { selection, linkedDoi, onopen, onclose }: { selection: PaperSelectionAnchor; linkedDoi?: string; onopen: (paperId: string) => void; onclose: () => void } = $props();
  // Parent keys this editor by selection: each new selection is a fresh, explicit review.
  const suggested = untrack(() => identifierSuggestions(selection.text));
  let raw = $state(untrack(() => selection.text)), citationKey = $state(suggested.citationKey);
- let doi = $state(suggested.doi), arxivId = $state(suggested.arxivId);
+ let doi = $state(untrack(() => linkedDoi ?? suggested.doi)), arxivId = $state(suggested.arxivId);
  let title = $state(''), authors = $state(''), year = $state('');
  let resolution = $state.raw<ReferenceResolution | null>(null), busy = $state(false), error = $state('');
  let draft = $state.raw<ReferenceSearchDraft | null>(null);

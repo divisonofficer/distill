@@ -75,7 +75,7 @@
  <header>
   <p class="eyebrow">Postudio · 서재</p><h1>논문 서재</h1>
   <p class="notice">{fixture ? '예시 데이터 · 메모리에서만 동작하며 새로고침하면 초기화됩니다.' : '이 기기의 로컬 서재 · 다른 기기와 동기화되지 않습니다.'}</p>
-  <p class="muted">동기화 미연결 · 공유와 자동 문헌 수집은 후속 단계입니다. 프로젝트별 분류는 아직 지원하지 않아요.</p>
+  <p class="muted">채팅에서 찾은 논문을 모아 보고, 제목·저자·식별자로 검색할 수 있어요.</p>
  </header>
  <div class="library-grid">
  <div class="library-main">
@@ -93,7 +93,7 @@
   </form>
   {#if listError}<p role="alert">{listError} <button onclick={() => void load()}>다시 시도</button></p>{/if}
   {#if loading && !papers.length}<p role="status">문헌을 불러오는 중…</p>{/if}
-  {#if !loading && !listError && !papers.length}<p class="empty">{appliedQuery ? '검색 결과가 없어요. 다른 제목이나 식별자로 검색해 보세요.' : viewState === 'saved' ? '아직 보관한 문헌이 없어요. 최근 발견에서 선택해 보관하세요.' : '아직 수집된 문헌이 없어요. Phase 1에서는 자동 수집이 연결되지 않았습니다.'}</p>{/if}
+  {#if !loading && !listError && !papers.length}<p class="empty">{appliedQuery ? '검색 결과가 없어요. 다른 제목이나 식별자로 검색해 보세요.' : viewState === 'saved' ? '아직 보관한 문헌이 없어요. 최근 발견에서 선택해 보관하세요.' : '아직 모인 논문이 없어요. 채팅에서 논문을 검색해 보세요.'}</p>{/if}
   <ul class="papers">
    {#each papers as paper (paper.paperId)}
     <li class:active={activeId === paper.paperId}>
@@ -156,7 +156,16 @@
 <style>
  .library { --lib-line: #e6e6e8; --lib-blue: #2b59c3; --lib-blue-soft: #f3f6fe; --lib-bg: #fff; --lib-memo: #fffbea; --lib-memo-line: #f3e7b8; max-width: 72rem; margin: 0 auto; padding: 1.5rem; font-size: .9rem; line-height: 1.6; }
  :global(.dark) .library { --lib-line: #38383d; --lib-blue: #8aaaff; --lib-blue-soft: #242c42; --lib-bg: #18181b; --lib-memo: #312c1c; --lib-memo-line: #62562e; }
- .library-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: 16px; align-items: start; }
+ .library { container: library / inline-size; }
+ .library-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+ .detail-placeholder { display: none; }
+ @container library (min-width: 720px) {
+  .library-grid { grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); }
+  .detail-placeholder { display: block; }
+ }
+ @container library (max-width: 719px) {
+  .detail { grid-row: 1; }
+ }
  .library-main { min-width: 0; } .detail-placeholder { border: 1px dashed var(--lib-line); border-radius: 14px; padding: 24px; margin-top: 1rem; opacity: .65; font-size: 13px; }
  .badge { display: inline-flex; border-radius: 10px; padding: 0 7px; background: var(--lib-blue-soft); color: var(--lib-blue); font-size: 11px; font-weight: 600; } .badge.saved { background: #2fa35f18; color: #24824c; }
  .detail { background: var(--lib-bg); border-radius: 14px; padding: 18px; } .detail h3 { font-size: 14px; } .detail li { border: 1px solid var(--lib-line); padding: 8px 10px; border-radius: 10px; }
@@ -171,6 +180,5 @@
  .papers { list-style: none; padding: 0; } .papers li { display: flex; gap: .7rem; border: 1px solid var(--lib-line); border-radius: 12px; padding: 12px 14px; margin-bottom: 6px; align-items: start; background: var(--lib-bg); } .papers input { margin-top: .5rem; } .papers li.active { background: var(--lib-blue-soft); border-color: var(--lib-blue); }
  .paper-copy { min-width: 0; } .title { text-align: left; border: 0; padding: 0; font-weight: 600; font-size: 14px; line-height: 1.4; } p,li { overflow-wrap: anywhere; } .empty { padding: 2rem .5rem; } .note { padding: 10px 12px; border: 1px solid var(--lib-memo-line); border-radius: 10px; background: var(--lib-memo); margin-top: .7rem; } .note p { white-space: pre-wrap; }
  [role=alert] { color: #c74848; margin: .8rem 0; } .batch li,.detail li { margin: .5rem 0; } button:focus-visible,a:focus-visible,input:focus-visible { outline: 2px solid #4383dc; outline-offset: 3px; }
- @media (max-width: 760px) { .library-grid { grid-template-columns: 1fr; } .detail-placeholder { display: none; } }
  @media (max-width: 480px) { .library { padding: .8rem; } section { padding: .7rem; } }
 </style>

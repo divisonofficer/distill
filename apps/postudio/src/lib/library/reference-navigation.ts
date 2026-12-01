@@ -11,6 +11,7 @@ export function navigationSnapshot(frames: ReaderFrame[], mobilePanel: 'library'
  return { mobilePanel, frames: frames.map(({ paper, location }) => ({ paperId: paper.paperId, location: location ? {
   arxivId: location.arxivId, pdfFingerprint: location.pdfFingerprint, page: location.page,
   zoom: location.zoom, scrollTop: location.scrollTop,
+  layout: location.layout, fit: location.fit, scrollRatio: location.scrollRatio,
  } : null })) };
 }
 export function readNavigation(value: unknown): { mobilePanel: 'library' | 'paper'; frames: { paperId: string; location: ReaderLocation | null }[] } | null {
@@ -24,7 +25,11 @@ export function readNavigation(value: unknown): { mobilePanel: 'library' | 'pape
   let location: ReaderLocation | null = null;
   if (p && typeof p.arxivId === 'string' && p.arxivId.length < 100 && typeof p.pdfFingerprint === 'string' && p.pdfFingerprint.length < 512
    && Number.isInteger(p.page) && p.page >= 1 && Number.isFinite(p.zoom) && p.zoom >= .5 && p.zoom <= 3 && Number.isFinite(p.scrollTop) && p.scrollTop >= 0) {
-   location = { arxivId: p.arxivId, pdfFingerprint: p.pdfFingerprint, page: p.page, zoom: p.zoom, scrollTop: p.scrollTop };
+   location = { arxivId: p.arxivId, pdfFingerprint: p.pdfFingerprint, page: p.page, zoom: p.zoom, scrollTop: p.scrollTop,
+    ...(p.layout === 'one' || p.layout === 'two' ? {layout:p.layout} : {}),
+    ...(typeof p.fit === 'boolean' ? {fit:p.fit} : {}),
+    ...(Number.isFinite(p.scrollRatio) && p.scrollRatio >= 0 && p.scrollRatio <= 1 ? {scrollRatio:p.scrollRatio} : {}),
+   };
   }
   frames.push({ paperId: item.paperId, location });
  }

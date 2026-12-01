@@ -87,7 +87,7 @@ impl ChatTools {
             paper_schema["properties"]["year"] =
                 json!({"type":"integer","minimum":1991,"maximum":2100});
             specs.push(spec("search_papers", "Search alphaXiv for scholarly papers using OpenResearch. Use English topic terms and the year filter if requested. Results are discovery metadata; use get_paper to read selected papers.", paper_schema));
-            specs.push(spec("get_paper_figures", "Find original numbered figures and captions in an arXiv paper's official HTML. Omit figure to list available figures; provide a figure number to show that original figure in chat. You receive captions, not pixels; do not claim visual inspection. Chat adds selected figures automatically, so do not emit duplicate image markup.", json!({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","maxLength":80},"figure":{"type":"integer","minimum":1,"maximum":200}}})));
+            specs.push(spec("get_paper_figures", "Find original numbered figures and captions in an arXiv paper's official HTML. Omit figure to list available figures; provide a figure number to show that original figure in chat. You receive captions, not pixels; do not claim visual inspection. Put the returned placementMarker on a line by itself after the relevant explanation; do not emit image markup.", json!({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","maxLength":80},"figure":{"type":"integer","minimum":1,"maximum":200}}})));
             specs.push(spec("get_paper", "Read a bounded excerpt of alphaXiv's extracted paper body, not a PDF render. Pass an arXiv id from search results or provided by the user. To continue use nextOffset. No page numbers are available. Prefer reading 2–3 relevant papers rather than repeatedly searching for a detailed comparison.", json!({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","maxLength":80},"offset":{"type":"integer","minimum":0,"maximum":500000}}})));
         }
         if self.brave.is_some() {
@@ -511,6 +511,9 @@ async fn fetch_paper_figures(args: PaperFigures) -> Option<Output> {
 
 pub(super) fn figure_receipt(result: &str) -> String {
     let payload: Value = serde_json::from_str(result).unwrap_or_default();
+    if payload.get("code").and_then(Value::as_str) == Some("figure_limit") {
+        return "**논문 원문 그림: 답변당 3개까지 표시**".into();
+    }
     if let Some(number) = payload.get("shown").and_then(Value::as_u64) {
         format!("**논문 원문 그림: 그림 {number} 표시**")
     } else if let Some(total) = payload.get("total").and_then(Value::as_u64) {
