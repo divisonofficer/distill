@@ -25,6 +25,9 @@ struct ChatCompleteRequest {
     #[serde(default)]
     library_bridge: Option<super::library_capture::BridgeCapability>,
     pdf_context: Option<super::chat_completion_loop::chat_page_evidence::PdfContext>,
+    /// The owner's projects and the proposal protocol, built by the node for owner-validated local completions.
+    #[serde(default)]
+    project_context: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -179,6 +182,11 @@ pub(crate) async fn handle(agent: &MvpAgent, args: &acp::ExtRequest, scoped: boo
     {
         return Err(acp::Error::invalid_params().data("invalid PDF context"));
     }
+    if request.project_context.as_deref().is_some_and(|context| {
+        !scoped || request.library_bridge.is_none() || !super::chat_completion_loop::chat_project_actions::context_valid(context)
+    }) {
+        return Err(acp::Error::invalid_params().data("invalid project context"));
+    }
     let mut progress = request
         .request_id
         .clone()
@@ -265,6 +273,7 @@ pub(crate) async fn handle(agent: &MvpAgent, args: &acp::ExtRequest, scoped: boo
             .map(|p| p as &mut dyn super::chat_completion_loop::Progress),
         request.library_bridge,
         request.pdf_context,
+        request.project_context,
     )
     .await?;
     to_raw_response(&ChatCompleteResponse {
@@ -285,6 +294,7 @@ mod tests {
             account_id: None,
             library_bridge: None,
             pdf_context: None,
+            project_context: None,
         }
     }
 

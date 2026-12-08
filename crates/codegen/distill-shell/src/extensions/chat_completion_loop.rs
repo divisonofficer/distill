@@ -8,6 +8,8 @@ mod chat_figure_layout;
 mod chat_live_draft;
 #[path = "chat_page_evidence.rs"]
 pub(super) mod chat_page_evidence;
+#[path = "chat_project_actions.rs"]
+pub(super) mod chat_project_actions;
 use agent_client_protocol as acp;
 use distill_sampling_types::{ConversationItem, ConversationRequest};
 use std::time::Duration;
@@ -29,6 +31,7 @@ pub(super) async fn run(
     mut progress: Option<&mut dyn Progress>,
     bridge: Option<library_capture::BridgeCapability>,
     pdf: Option<chat_page_evidence::PdfContext>,
+    project_context: Option<String>,
 ) -> Result<String, acp::Error> {
     let mut charts = Vec::new();
     let mut searches = Vec::new();
@@ -39,6 +42,11 @@ pub(super) async fn run(
         sampling_request
             .items
             .insert(index, ConversationItem::user(pdf.prompt()));
+    }
+    if let Some(context) = &project_context {
+        // Data about the owner's projects plus how to propose changes; the model cannot apply them.
+        let index = sampling_request.items.len().saturating_sub(1);
+        sampling_request.items.insert(index, ConversationItem::user(context.clone()));
     }
     if let Some(tools) = &tools {
         sampling_request.tools = tools.specs();
@@ -207,6 +215,7 @@ pub(super) async fn run(
     }
     let answer = chat_body_evidence::validate(&answer, &body_evidence);
     let answer = chat_page_evidence::validate(&answer, pdf.as_ref());
+    let answer = chat_project_actions::validate(&answer, project_context.is_some());
     let mut text = chat_figure_layout::place(&answer, &paper_figures);
     for chart in charts {
         text.push_str(&chart);

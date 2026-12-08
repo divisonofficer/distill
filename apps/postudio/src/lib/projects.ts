@@ -18,7 +18,7 @@ export interface ProjectSummary {
 	id: string; name: string; question: string; status: ProjectStatus; evidenceCount: number; claimCount: number;
 	updatedAtUnixMs: number; lastUsedAtUnixMs: number;
 }
-export interface PaperProject { projectId: string; name: string; evidenceCount: number }
+export interface PaperProject { projectId: string; name: string; evidenceCount: number; items: { id: string; page?: number; quote?: string }[] }
 export type EvidenceInput = {
 	paper: { arxivId?: string; uploadPaperId?: string; doi?: string; title: string };
 	page?: number; quote?: string; pdfFingerprint?: string; pdfSha256?: string; note?: string;

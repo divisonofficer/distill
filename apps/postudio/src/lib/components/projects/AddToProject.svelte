@@ -1,12 +1,37 @@
 <script lang="ts">
-	import { currentProjectId, projectsApi, rememberProject, showProjectToast, type Claim, type EvidenceInput, type ProjectSummary } from '$lib/projects';
+	import { currentProjectId, projectsApi, projectsRevision, rememberProject, showProjectToast, type Claim, type EvidenceInput, type ProjectSummary } from '$lib/projects';
 
 	// A button that keeps the owner's pick as evidence in a research project. `build` runs on the first
 	// press, so a text selection is captured before the popover takes focus and clears it.
 	// Enter adds to the highlighted (last used) project at once.
-	let { build, label = '프로젝트에 근거로', up = false }: { build: () => EvidenceInput | null; label?: string; up?: boolean } = $props();
+	let { build, label = '프로젝트에 근거로' }: { build: () => EvidenceInput | null; label?: string } = $props();
 	let open = $state(false), busy = $state(false), error = $state(''), loaded = $state(false);
 	let pending = $state.raw<EvidenceInput | null>(null), projects = $state.raw<ProjectSummary[]>([]);
+	// The reader clips and contains its descendants (overflow + container query), so the popover is drawn
+	// from <body> and placed against the viewport.
+	function portal(node: HTMLElement) {
+		document.body.appendChild(node);
+		return { destroy() { node.remove(); } };
+	}
+	let trigger = $state<HTMLButtonElement | null>(null), popStyle = $state('');
+	const WIDTH = 300;
+	function place() {
+		if (!trigger) return;
+		const rect = trigger.getBoundingClientRect();
+		const left = Math.max(8, Math.min(rect.left, window.innerWidth - WIDTH - 8));
+		const below = window.innerHeight - rect.bottom;
+		// Open downward unless there is clearly more room above.
+		popStyle = below >= 330 || below >= rect.top
+			? `left:${left}px;top:${rect.bottom + 6}px;max-height:${Math.max(200, below - 14)}px`
+			: `left:${left}px;bottom:${window.innerHeight - rect.top + 6}px;max-height:${Math.max(200, rect.top - 14)}px`;
+	}
+	$effect(() => {
+		if (!open) return;
+		place();
+		const close = (event: MouseEvent) => { if (event.target instanceof Node && !trigger?.contains(event.target) && !document.querySelector('.add-project-pop')?.contains(event.target)) open = false; };
+		window.addEventListener('resize', place); window.addEventListener('scroll', place, true); document.addEventListener('mousedown', close);
+		return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); document.removeEventListener('mousedown', close); };
+	});
 	let selected = $state<string>('new'), claims = $state.raw<Claim[]>([]), claimId = $state(''), memo = $state(''), newName = $state('');
 
 	const recent = $derived(projects.filter((p) => p.status === 'active').slice(0, 3));
@@ -40,10 +65,10 @@
 			}
 			const input: EvidenceInput = { ...pending, ...(memo.trim() ? { note: memo.trim() } : {}), ...(claimId ? { claimId } : {}) };
 			const { evidence, created } = await projectsApi.addEvidence(id, input);
-			rememberProject(id); open = false;
+			rememberProject(id); open = false; projectsRevision.update((n) => n + 1);
 			showProjectToast(created ? `“${name}”에 담았어요` : `이미 “${name}”에 들어 있어요`, [
 				{ label: '보기', href: `/projects/${id}` },
-				...(created ? [{ label: '되돌리기', run: async () => { try { await projectsApi.removeEvidence(id, evidence.id); showProjectToast('되돌렸어요'); } catch { showProjectToast('되돌리지 못했어요'); } } }] : [])
+				...(created ? [{ label: '되돌리기', run: async () => { try { await projectsApi.removeEvidence(id, evidence.id); projectsRevision.update((n) => n + 1); showProjectToast('되돌렸어요'); } catch { showProjectToast('되돌리지 못했어요'); } } }] : [])
 			]);
 		} catch (cause) { error = cause instanceof Error ? cause.message : '추가하지 못했어요.'; }
 		finally { busy = false; }
@@ -55,9 +80,9 @@
 </script>
 
 <span class="add-project">
-	<button type="button" class="trigger" aria-haspopup="dialog" aria-expanded={open} onmousedown={(event) => event.preventDefault()} onclick={show}>{label}</button>
+	<button type="button" class="trigger" bind:this={trigger} aria-haspopup="dialog" aria-expanded={open} onmousedown={(event) => event.preventDefault()} onclick={show}>{label}</button>
 	{#if open}
-		<div class={['pop', up && 'up']} role="dialog" aria-label="프로젝트에 근거로 담기" tabindex="-1" onkeydown={keys}>
+		<div class="pop add-project-pop" style={popStyle} use:portal role="dialog" aria-label="프로젝트에 근거로 담기" tabindex="-1" onkeydown={keys}>
 			<p class="head">프로젝트에 근거로 담기</p>
 			{#if pending?.quote}<p class="what">“{pending.quote.slice(0, 90)}{pending.quote.length > 90 ? '…' : ''}”{#if pending.page} · p.{pending.page}{/if}</p>{:else}<p class="what">{pending?.paper.title}</p>{/if}
 			{#if !loaded}<p class="muted">프로젝트를 불러오는 중…</p>
@@ -89,8 +114,7 @@
 <style>
 	.add-project { position:relative; display:inline-flex; }
 	.trigger { background:#2b59c3; color:#fff; border:0; border-radius:6px; padding:3px 9px; font:inherit; font-size:12px; cursor:pointer; }
-	.pop { position:absolute; left:0; top:calc(100% + 6px); z-index:60; width:300px; max-width:calc(100vw - 24px); padding:10px; border-radius:14px; background:#fff; color:#1a1a1c; border:1px solid #e0e0e3; box-shadow:0 12px 36px rgba(20,20,30,.2); font-size:12.5px; text-align:left; display:flex; flex-direction:column; gap:8px; }
-	.pop.up { top:auto; bottom:calc(100% + 6px); }
+	.pop { position:fixed; z-index:300; width:300px; max-width:calc(100vw - 16px); overflow-y:auto; padding:10px; border-radius:14px; background:#fff; color:#1a1a1c; border:1px solid #e0e0e3; box-shadow:0 12px 36px rgba(20,20,30,.2); font-size:12.5px; text-align:left; display:flex; flex-direction:column; gap:8px; }
 	.head { margin:0; font-size:12px; font-weight:700; color:#66666b; }
 	.what { margin:0; padding:6px 8px; border-left:3px solid #e0a800; background:#fafafb; border-radius:0 6px 6px 0; color:#3a3a3e; font-style:italic; overflow-wrap:anywhere; }
 	.muted { margin:0; color:#8a8a90; }

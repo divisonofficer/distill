@@ -11,7 +11,7 @@
  import type { PDFDocumentProxy, PDFDocumentLoadingTask, RenderTask, TextLayer } from 'pdfjs-dist';
  import { readerJump } from '$lib/library/chat-reader';
  import AddToProject from '$lib/components/projects/AddToProject.svelte';
- import { evidenceFromAnchor } from '$lib/projects';
+ import { evidenceFromAnchor, projectsApi, projectsRevision } from '$lib/projects';
  import { boundedPosition, pdfPath, positionKey, selectionRects, validArxivId, type PaperSelectionAnchor, type ReaderLocation } from './reader-state';
 
  let { arxivId, title, uploadedPaperId, bare = false, focus = null, onclose, onselect, selectionMode = 'manual', selectionLabel = '참고문헌 행으로 검토', initialLocation, onposition, onopenreference, onopenarxiv, oncontinuechat, resizing = false, enabled = true, evidence, onclearEvidence, onEvidenceReturn, onEvidenceVersionMismatch }: {
@@ -400,6 +400,7 @@
     container.dataset.ready = 'true';
     highlightIfReady(number);
     focusIfReady(number);
+    computeProjectMarks(number);
     const annotations = await pdfPage.getAnnotations({intent: 'display'});
     if (cancelled) return;
     const overlay = node.querySelector('.citation-links');
@@ -743,19 +744,71 @@
   return { arxivId, pdfFingerprint: pdf.fingerprints[0], page: number, text,
    coordinateSpace: 'viewport-normalized', rects: selectionRects(Array.from(range.getClientRects()), target.getBoundingClientRect()) };
  }
+ // The reader clips its descendants, so overlays that must not be cut off are drawn from <body>.
+ function portal(node: HTMLElement) { window.document.body.appendChild(node); return { destroy() { node.remove(); } }; }
  let projectAnchor = $state.raw<PaperSelectionAnchor | null>(null);
+ let selectionBox = $state.raw<{ left: number; top: number; right: number; bottom: number } | null>(null);
+ function currentSelectionBox() {
+  const selected = window.getSelection();
+  if (!selected?.rangeCount || selected.isCollapsed) return null;
+  const rect = selected.getRangeAt(0).getBoundingClientRect();
+  return rect.width || rect.height ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } : null;
+ }
+ /** Floating actions sit just above the selection (below it when there is no room), clamped to the window. */
+ const overlayStyle = $derived.by(() => {
+  const box = selectionBox;
+  if (!box) return '';
+  const width = 400;
+  const left = Math.max(8, Math.min((box.left + box.right) / 2 - width / 2, window.innerWidth - width - 8));
+  return `left:${left}px;top:${box.top >= 64 ? box.top - 46 : box.bottom + 10}px`;
+ });
+ // Evidence the owner already added to a project is marked on the page again after every reload.
+ let projectEvidence = $state.raw<{ id: string; projectId: string; name: string; page: number; quote: string }[]>([]);
+ let projectMarks = $state.raw<Record<number, { id: string; projectId: string; name: string; rects: QuoteMatch['rects'] }[]>>({});
+ function computeProjectMarks(number: number) {
+  const target = sheet(number), layer = target?.querySelector<HTMLElement>('.textLayer[data-ready]');
+  if (!target || !layer) return;
+  const marks = projectEvidence.filter((e) => e.page === number).map((e) => ({ id: e.id, projectId: e.projectId, name: e.name, rects: locateQuote(layer, target, e.quote).rects })).filter((mark) => mark.rects.length);
+  projectMarks = { ...projectMarks, [number]: marks };
+ }
+ $effect(() => {
+  void $projectsRevision;
+  const document = pdf, key = documentId;
+  if (!document || (!uploadedPaperId && !validArxivId(key))) { projectEvidence = []; return; }
+  let cancelled = false;
+  void projectsApi.byPaper(uploadedPaperId ? { paperId: uploadedPaperId } : { arxivId: key })
+   .then((found) => { if (!cancelled) projectEvidence = found.flatMap((p) => p.items.filter((i) => i.page && i.quote).map((i) => ({ id: i.id, projectId: p.projectId, name: p.name, page: i.page!, quote: i.quote! }))); })
+   .catch(() => { if (!cancelled) projectEvidence = []; });
+  return () => { cancelled = true; };
+ });
+ $effect(() => {
+  void projectEvidence;
+  untrack(() => {
+   projectMarks = {};
+   if (!stack) return;
+   for (const element of stack.querySelectorAll<HTMLElement>('.sheet[data-page]')) computeProjectMarks(Number(element.dataset.page));
+  });
+ });
+ async function copySelection() {
+  const text = (selection ?? projectAnchor)?.text;
+  if (text) { try { await navigator.clipboard.writeText(text); } catch { /* clipboard may be blocked */ } }
+  selection = null; projectAnchor = null; selectionBox = null; window.getSelection()?.removeAllRanges();
+ }
+ function useHighlight(color: string) {
+  highlightColor = color;
+  highlightSelection();
+  selection = null; projectAnchor = null; selectionBox = null;
+ }
  function captureSelection() {
-  // Using the add-to-project popover moves focus and collapses the text selection; keep the bar until it is closed.
-  if (window.document.activeElement?.closest('.selection-tool')) return;
-  if (tool === 'select') projectAnchor = selectedAnchor();
-  else projectAnchor = null;
+  // Using the add-to-project popover moves focus and collapses the text selection; keep the overlay until it is closed.
+  if (window.document.activeElement?.closest('.selection-overlay, .add-project-pop')) return;
+  if (tool === 'select') { projectAnchor = selectedAnchor(); selectionBox = projectAnchor ? currentSelectionBox() : null; }
+  else { projectAnchor = null; selectionBox = null; }
   if (selectionMode === 'manual' && tool === 'select') selection = selectedAnchor();
  }
  function commitDraftSelection() {
-  if (tool === 'highlight') { highlightSelection(); return; }
-  if (tool !== 'select' || selectionMode !== 'draft' || !onselect) return;
-  const anchor = selectedAnchor();
-  if (anchor) onselect(anchor);
+  // In the chat a selection is attached only when the owner picks "채팅에 질문" on the overlay.
+  if (tool === 'highlight') highlightSelection();
  }
  function beginPointerSelection(event: PointerEvent) {
   selectingWithPointer = (selectionMode === 'draft' || tool === 'highlight') && event.button === 0 && event.target instanceof Element && !!stack?.contains(event.target) && !!event.target.closest('.textLayer');
@@ -915,13 +968,16 @@
    </div>
   </div>
  {/if}
- {#if projectAnchor || (selectionMode === 'manual' && selection && onselect)}
-  {@const picked = selection ?? projectAnchor}
-  <div class="selection-tool" role="group" aria-label="선택한 문장">
-   {#if picked}<span>p.{picked.page} · {picked.text.length}자 선택</span>{/if}
-   {#if selectionMode === 'manual' && selection && onselect}<button type="button" onmousedown={(event) => event.preventDefault()} onclick={() => { if (selection) onselect?.(selection); }}>{selectionLabel}</button>{/if}
+ {#if projectAnchor && selectionBox}
+  <div class="selection-overlay" use:portal style={overlayStyle} role="toolbar" aria-label="선택한 문장">
+   <span class="ov-colors" role="group" aria-label="형광펜">
+    {#each HIGHLIGHT_COLORS as color (color)}<button type="button" class="ov-swatch" style:--swatch={COLOR_VALUES[color]} aria-label={`형광펜 ${color}`} title="형광펜" onmousedown={(event) => event.preventDefault()} onclick={() => useHighlight(color)}></button>{/each}
+   </span>
+   <span class="ov-sep" aria-hidden="true"></span>
    <AddToProject build={() => { const anchor = selection ?? projectAnchor; return anchor ? evidenceFromAnchor(anchor, displayTitle) : null; }} />
-   <button type="button" aria-label="선택 닫기" onclick={() => { selection = null; projectAnchor = null; window.getSelection()?.removeAllRanges(); }}>×</button>
+   {#if onselect}<button type="button" class="ov-act" onmousedown={(event) => event.preventDefault()} onclick={() => { const anchor = selection ?? projectAnchor; if (anchor) onselect?.(anchor); }}>{selectionMode === 'draft' ? '채팅에 질문' : selectionLabel}</button>{/if}
+   <button type="button" class="ov-act" onmousedown={(event) => event.preventDefault()} onclick={copySelection}>복사</button>
+   <button type="button" class="ov-x" aria-label="선택 닫기" onmousedown={(event) => event.preventDefault()} onclick={() => { selection = null; projectAnchor = null; selectionBox = null; window.getSelection()?.removeAllRanges(); }}>×</button>
   </div>
  {/if}
  {#if infoOpen}
@@ -973,7 +1029,7 @@
    {/if}
   </section>
  {/if}
- <div class="reader-pages" aria-busy={loading} bind:this={scrollContainer} bind:clientWidth={paneWidth} onscroll={() => { updateScroll(); dimDock(); }}>
+ <div class="reader-pages" aria-busy={loading} bind:this={scrollContainer} bind:clientWidth={paneWidth} onscroll={() => { updateScroll(); dimDock(); if (projectAnchor) selectionBox = currentSelectionBox(); }}>
   {#if loading}
    <div class="reader-status">
     <div class="skeleton" aria-hidden="true"></div>
@@ -1008,6 +1064,9 @@
          <canvas aria-label="PDF {number}쪽"></canvas>
          <div class="textLayer"></div>
          <div class="citation-links"></div>
+         {#if projectMarks[number]?.length}
+          <div class="project-layer">{#each projectMarks[number] as mark (mark.id)}{#each mark.rects as rect}<span class="project-mark" aria-hidden="true" style:left={`${rect.x * 100}%`} style:top={`${rect.y * 100}%`} style:width={`${rect.width * 100}%`} style:height={`${rect.height * 100}%`}></span>{/each}<a class="project-pin" href={`/projects/${mark.projectId}`} title={`프로젝트에 담은 근거 · ${mark.name}`} aria-label={`프로젝트에 담은 근거 · ${mark.name}`} style:top={`${mark.rects[0].y * 100}%`}>✓</a>{/each}</div>
+         {/if}
          {#if focus?.page === number && focusMarks.length}
           <div class="evidence-layer selection-evidence focus-layer">{#each focusMarks as mark}<span aria-hidden="true" class="evidence-mark" style:left={`${mark.x * 100}%`} style:top={`${mark.y * 100}%`} style:width={`${mark.width * 100}%`} style:height={`${mark.height * 100}%`}></span>{/each}</div>
          {/if}
@@ -1178,8 +1237,19 @@
  .download-size { font-variant-numeric:tabular-nums; }
  .reader-status { min-height:200px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:20px; text-align:center; font-size:13px; }
  .skeleton { width:180px; height:160px; background:linear-gradient(#fff 0 15%,#f4f4f5 15% 18%,#fff 18% 30%,#f4f4f5 30% 33%,#fff 33%); box-shadow:0 1px 3px #0002; }
- .selection-tool { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; padding:6px; background:#1f1f23; color:#fff; font-size:12px; }
- .selection-tool button { background:#2b59c3; color:#fff; border:0; }
+ .selection-overlay { position:fixed; z-index:250; width:400px; max-width:calc(100vw - 16px); display:flex; align-items:center; gap:4px; padding:5px 6px; border-radius:12px; background:#1f1f23; color:#fff; box-shadow:0 10px 30px rgba(0,0,0,.3); animation:overlay-in .12s ease both; }
+ .ov-colors { display:flex; gap:4px; padding:0 2px; }
+ .ov-swatch { width:20px; height:20px; border-radius:50%; border:2px solid rgba(255,255,255,.85); background:var(--swatch); padding:0; cursor:pointer; }
+ .ov-swatch:hover { transform:scale(1.12); }
+ .ov-sep { width:1px; height:20px; background:rgba(255,255,255,.2); margin:0 2px; }
+ .ov-act, .ov-x { height:28px; padding:0 8px; border:0; border-radius:7px; background:transparent; color:#fff; font:inherit; font-size:12px; font-weight:600; white-space:nowrap; cursor:pointer; }
+ .ov-act:hover, .ov-x:hover { background:rgba(255,255,255,.14); }
+ .ov-x { margin-left:auto; padding:0 9px; font-size:15px; }
+ @keyframes overlay-in { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:none; } }
+ @media (prefers-reduced-motion: reduce) { .selection-overlay { animation:none; } }
+ .project-layer { position:absolute; inset:0; pointer-events:none; }
+ .project-mark { position:absolute; background:rgba(47,163,95,.16); border-bottom:2px solid #2fa35f; border-radius:2px; }
+ .project-pin { position:absolute; right:8px; width:18px; height:18px; border-radius:50%; background:#2fa35f; color:#fff; font:700 11px/18px system-ui,sans-serif; text-align:center; text-decoration:none; pointer-events:auto; box-shadow:0 1px 3px rgba(0,0,0,.25); }
  .textLayer { position:absolute; inset:0; overflow:clip; line-height:1; text-align:initial; letter-spacing:normal; word-spacing:normal; text-size-adjust:none; forced-color-adjust:none; transform-origin:0 0; --min-font-size:1; --text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv:calc(1 / var(--min-font-size)); }
  .textLayer :global(:is(span,br)) { color:transparent; position:absolute; white-space:pre; cursor:text; transform-origin:0 0; user-select:text; }
  .textLayer :global(> :not(.markedContent)), .textLayer :global(.markedContent span:not(.markedContent)) { z-index:1; --font-height:0; font-size:calc(var(--text-scale-factor) * var(--font-height)); --scale-x:1; --rotate:0deg; transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }

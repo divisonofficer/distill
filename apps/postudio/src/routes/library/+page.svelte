@@ -128,7 +128,8 @@
  {#if openedPaper}
   <nav aria-label="논문 뷰어 이동" class="flex flex-wrap items-center gap-2 border-b border-neutral-200 px-3 py-1 dark:border-neutral-800">
    {#if frames.length > 1}<button type="button" disabled={opening} class="min-h-10 shrink-0 rounded border px-3 disabled:opacity-40" onclick={goBack}>← 이전 논문</button>{/if}
-   <span class="min-w-0 flex-1 truncate text-sm">{openedPaper.title}</span>
+   <span class="min-w-0 flex-1 truncate text-sm font-semibold" title={openedPaper.title}>{openedPaper.title}</span>
+   <button type="button" class="size-8 shrink-0 rounded-lg text-lg hover:bg-neutral-200/70 dark:hover:bg-neutral-800" aria-label="PDF 닫기" title="PDF 닫기" onclick={closePdf}>×</button>
    <div class="flex gap-2 lg:hidden">
     <button type="button" aria-pressed={mobilePanel === 'library'} class="min-h-10 rounded px-3 aria-pressed:bg-neutral-200 dark:aria-pressed:bg-neutral-800" onclick={() => (mobilePanel = 'library')}>서재 / 참고문헌</button>
     <button type="button" aria-pressed={mobilePanel === 'paper'} class="min-h-10 rounded px-3 aria-pressed:bg-neutral-200 dark:aria-pressed:bg-neutral-800" onclick={() => (mobilePanel = 'paper')}>논문</button>
@@ -150,12 +151,12 @@
    <div class={['min-h-0 min-w-0 w-full border-l border-neutral-200 lg:w-[55%] dark:border-neutral-800', mobilePanel !== 'paper' && 'hidden lg:block']}>
     {#key openedPaper.paperId}
      {#if openedPaper.arxivId}
-      <PaperReader arxivId={openedPaper.arxivId} title={openedPaper.title} {focus} initialLocation={currentLocation} onposition={trackPosition} onselect={selectedReference} onopenreference={openReference} onclose={closePdf} />
+      <PaperReader arxivId={openedPaper.arxivId} title={openedPaper.title} bare {focus} initialLocation={currentLocation} onposition={trackPosition} onselect={selectedReference} onopenreference={openReference} onclose={closePdf} />
      {:else if uploadedFor === openedPaper.paperId}
       <div class="flex h-full min-h-0 flex-col">
        <div class="flex items-center gap-2 border-b border-neutral-200 px-3 py-1.5 text-sm dark:border-neutral-800"><span class="min-w-0 flex-1 truncate">내가 올린 PDF · 이 기기에만 저장돼요</span><button type="button" disabled={uploadBusy} title="PDF 파일만 지워요. 그동안 한 필기는 남아 있고, 같은 PDF를 다시 올리면 이어서 보여요." class="rounded border px-2 py-1 text-xs disabled:opacity-40" onclick={() => removePdf(openedPaper!)}>올린 PDF 지우기</button></div>
        {#if uploadError}<p role="alert" class="px-3 py-1 text-sm text-red-700">{uploadError}</p>{/if}
-       <div class="min-h-0 flex-1"><PaperReader arxivId={`upload:${openedPaper.paperId}`} uploadedPaperId={openedPaper.paperId} title={openedPaper.title} {focus} onclose={closePdf} /></div>
+       <div class="min-h-0 flex-1"><PaperReader arxivId={`upload:${openedPaper.paperId}`} uploadedPaperId={openedPaper.paperId} title={openedPaper.title} bare {focus} onclose={closePdf} /></div>
       </div>
      {:else}
       <section aria-label="PDF 없는 논문" class="space-y-3 p-4">

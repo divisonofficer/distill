@@ -193,6 +193,17 @@ struct PaperProject {
     project_id: String,
     name: String,
     evidence_count: usize,
+    /// Where on the paper the evidence sits, so the reader can mark it again after a reload.
+    items: Vec<PaperEvidenceItem>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaperEvidenceItem {
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quote: Option<String>,
 }
 
 #[derive(Clone)]
@@ -773,7 +784,7 @@ async fn by_paper(State(state): State<State_>, axum::extract::Query(query): axum
     let doi = query.doi.as_deref().and_then(|d| normalize_doi(d).ok());
     let mut out = Vec::new();
     for project in projects.into_iter().filter(|p| p.status == Status::Active) {
-        let count = project
+        let matching: Vec<&Evidence> = project
             .evidence
             .iter()
             .filter(|e| {
@@ -783,9 +794,14 @@ async fn by_paper(State(state): State<State_>, axum::extract::Query(query): axum
                         e.paper.library_paper_id.as_deref() == Some(id) || e.paper.upload_paper_id.as_deref() == Some(id)
                     })
             })
-            .count();
-        if count > 0 {
-            out.push(PaperProject { project_id: project.id, name: project.name, evidence_count: count });
+            .collect();
+        if !matching.is_empty() {
+            let items = matching
+                .iter()
+                .take(200)
+                .map(|e| PaperEvidenceItem { id: e.id.clone(), page: e.page, quote: e.quote.clone() })
+                .collect();
+            out.push(PaperProject { project_id: project.id, name: project.name, evidence_count: matching.len(), items });
         }
     }
     Json(out).into_response()

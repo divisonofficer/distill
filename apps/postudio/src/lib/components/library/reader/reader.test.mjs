@@ -60,5 +60,5 @@ test('reader has local worker and no scripting, annotation, or HTML execution su
  assert.match(source, /withCredentials: true/);
  assert.doesNotMatch(source, /getJSActions|getJavaScript|AnnotationLayer|PDFScriptingManager|\{@html|eval\(/);
  assert.doesNotMatch(source, /https?:\/\/.*(?:\.js|\.mjs)/);
- assert.match(source, /onselect\?\.\(selection\)/);
+ assert.match(source, /onselect\?\.\(anchor\)/); // a selection is handed to the host only from an explicit overlay button
 });
