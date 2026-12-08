@@ -85,6 +85,25 @@ const MIGRATIONS: &[&str] = &[
         kind TEXT NOT NULL CHECK (kind IN ('claim','evidence','ticket','chat','note')),
         ref TEXT NOT NULL, PRIMARY KEY (note_id, kind, ref)
      );",
+    // 4: decision numbers and replacement chain, question answers, where a note came from,
+    // chats started from a note, and the project memory (a short list of facts, not notes).
+    "ALTER TABLE project ADD COLUMN next_decision INTEGER NOT NULL DEFAULT 1;
+     ALTER TABLE note ADD COLUMN dec_no INTEGER;
+     ALTER TABLE note ADD COLUMN superseded_by INTEGER;
+     ALTER TABLE note ADD COLUMN answer TEXT;
+     ALTER TABLE note ADD COLUMN origin TEXT;
+     ALTER TABLE chat_link ADD COLUMN note_seq INTEGER;
+     CREATE TABLE memory_line (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        label TEXT NOT NULL, text TEXT NOT NULL, ord INTEGER NOT NULL, updated_at INTEGER NOT NULL
+     );
+     CREATE INDEX memory_project ON memory_line(project_id, ord);
+     CREATE TABLE memory_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        action TEXT NOT NULL, label TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL
+     );
+     UPDATE note SET status = 'parked' WHERE kind = 'idea' AND status = 'hold';
+     UPDATE note SET status = 'active' WHERE kind = 'decision' AND status = 'recorded';",
 ];
 
 pub struct Db {

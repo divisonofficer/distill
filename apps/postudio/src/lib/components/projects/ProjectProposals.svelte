@@ -7,7 +7,7 @@
 
 	// Approval cards for project changes the model proposed. Nothing runs until the owner presses 적용.
 	let { proposals, chatId, messageId }: { proposals: Proposal[]; chatId?: string; messageId: string } = $props();
-	type Saved = { status: 'applied' | 'dismissed'; summary?: string; projectId?: string; ticketId?: string; noteId?: string };
+	type Saved = { status: 'applied' | 'dismissed'; summary?: string; projectId?: string; ticketId?: string; noteId?: string; memory?: boolean };
 	let saved = $state<Record<number, Saved>>({}), busy = $state<number | null>(null), errors = $state<Record<number, string>>({});
 	let names = $state<Record<string, string>>({}), details = $state<Record<string, Project | null>>({}), titles = $state<Record<string, string>>({});
 	const key = (index: number) => `postudio.proposal.${messageId}.${index}`;
@@ -44,7 +44,7 @@
 		try {
 			const result = await applyProposal(proposals[index], { api: projectsApi, fetchTitle, chatId, messageId });
 			rememberProject(result.projectId); projectsRevision.update((n) => n + 1);
-			remember(index, { status: 'applied', summary: result.summary, projectId: result.projectId, ...(result.ticketId ? { ticketId: result.ticketId } : {}), ...(result.noteId ? { noteId: result.noteId } : {}) });
+			remember(index, { status: 'applied', summary: result.summary, projectId: result.projectId, ...(result.ticketId ? { ticketId: result.ticketId } : {}), ...(result.noteId ? { noteId: result.noteId } : {}), ...(result.memory ? { memory: true } : {}) });
 		} catch (cause) { errors[index] = cause instanceof Error ? cause.message : '적용하지 못했어요.'; }
 		finally { busy = null; }
 	}
@@ -55,9 +55,10 @@
 		{@const state = saved[index]}
 		<section class={['card', state?.status === 'applied' && 'done', proposal.op === 'remove_evidence' && 'danger']} aria-label="제안 {index + 1}">
 			<header>
-				<span class="kind">{proposal.op === 'add_evidence' ? '추가 제안' : proposal.op === 'move_evidence' ? '이동 제안' : proposal.op === 'create_note' ? '노트 제안' : proposal.op === 'update_note' ? '노트 수정 제안' : proposal.op === 'create_ticket' ? '티켓 제안' : proposal.op === 'update_ticket' ? '티켓 수정 제안' : proposal.op === 'move_ticket' ? '티켓 이동 제안' : '삭제 제안'}</span>
+				<span class="kind">{proposal.op === 'add_evidence' ? '추가 제안' : proposal.op === 'move_evidence' ? '이동 제안' : proposal.op === 'add_memory' ? '메모리 제안' : proposal.op === 'create_note' ? '노트 제안' : proposal.op === 'update_note' ? '노트 수정 제안' : proposal.op === 'create_ticket' ? '티켓 제안' : proposal.op === 'update_ticket' ? '티켓 수정 제안' : proposal.op === 'move_ticket' ? '티켓 이동 제안' : '삭제 제안'}</span>
 				<b>
-					{#if proposal.op === 'create_note'}프로젝트 “{names[proposal.project] ?? '…'}”에 {NOTE_KIND_LABEL[proposal.kind]} 남기기: {proposal.title}
+					{#if proposal.op === 'add_memory'}프로젝트 “{names[proposal.project] ?? '…'}”의 메모리에 한 줄 추가
+					{:else if proposal.op === 'create_note'}프로젝트 “{names[proposal.project] ?? '…'}”에 {NOTE_KIND_LABEL[proposal.kind]} 남기기: {proposal.title}
 					{:else if proposal.op === 'update_note'}“{names[proposal.project] ?? '…'}”의 {proposal.note} 고치기
 					{:else if proposal.op === 'create_ticket'}프로젝트 “{names[proposal.project] ?? '…'}”에 티켓 만들기: {proposal.title}
 					{:else if proposal.op === 'update_ticket'}“{names[proposal.project] ?? '…'}”의 {proposal.ticket} 고치기
@@ -68,7 +69,9 @@
 				</b>
 			</header>
 			<ul>
-				{#if proposal.op === 'create_note'}
+				{#if proposal.op === 'add_memory'}
+					<li><span class="t">{proposal.text}</span><small>{proposal.label ?? '기타'} · 모든 채팅에 늘 함께 들어가요</small></li>
+				{:else if proposal.op === 'create_note'}
 					<li><span class="t">{proposal.title}</span><small>{NOTE_KIND_LABEL[proposal.kind]}{proposal.status ? ` · ${NOTE_STATUS_LABEL[proposal.status] ?? proposal.status}` : ''}{proposal.links?.length ? ` · 연결 ${proposal.links.length}` : ''}</small>
 						{#if proposal.body}<q class="body">{proposal.body.slice(0, 400)}{proposal.body.length > 400 ? '…' : ''}</q>{/if}</li>
 				{:else if proposal.op === 'update_note'}
@@ -92,7 +95,7 @@
 				{/if}
 			</ul>
 			{#if state?.status === 'applied'}
-				<p class="ok" role="status">✓ {state.summary}{#if state.projectId} · <a href={state.ticketId ? `/projects/${state.projectId}?tab=tickets&ticket=${state.ticketId}` : state.noteId ? `/projects/${state.projectId}?tab=notes` : `/projects/${state.projectId}`}>{state.ticketId ? '티켓 보기' : state.noteId ? '노트 보기' : '프로젝트 보기'}</a>{/if}</p>
+				<p class="ok" role="status">✓ {state.summary}{#if state.projectId} · <a href={state.ticketId ? `/projects/${state.projectId}?tab=tickets&ticket=${state.ticketId}` : state.noteId || state.memory ? `/projects/${state.projectId}?tab=notes` : `/projects/${state.projectId}`}>{state.ticketId ? '티켓 보기' : state.noteId || state.memory ? '노트 보기' : '프로젝트 보기'}</a>{/if}</p>
 			{:else if state?.status === 'dismissed'}
 				<p class="muted">무시했어요</p>
 			{:else}

@@ -348,6 +348,7 @@ struct DeadlineIn {
 struct ChatLinkIn {
     project_id: String,
     ticket_id: Option<String>,
+    note_id: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -954,16 +955,27 @@ fn set_chat_link(conn: &mut Connection, chat_id: &str, input: ChatLinkIn) -> R<V
         }
         None => None,
     };
+    let note_seq = match &input.note_id {
+        Some(n) => {
+            let seq = crate::project_notes::parse_note_ref(n).ok_or(E::Bad("invalid_note"))?;
+            let known = tx.query_row("SELECT 1 FROM note WHERE project_id = ?1 AND seq = ?2", params![input.project_id, seq], |_| Ok(())).optional()?.is_some();
+            if !known {
+                return Err(E::Bad("invalid_note"));
+            }
+            Some(seq)
+        }
+        None => None,
+    };
     tx.execute(
-        "INSERT INTO chat_link(chat_id,project_id,ticket_seq,created_at) VALUES (?1,?2,?3,?4)
-         ON CONFLICT(chat_id) DO UPDATE SET project_id=?2, ticket_seq=?3",
-        params![chat_id, input.project_id, seq, now_ms()],
+        "INSERT INTO chat_link(chat_id,project_id,ticket_seq,note_seq,created_at) VALUES (?1,?2,?3,?4,?5)
+         ON CONFLICT(chat_id) DO UPDATE SET project_id=?2, ticket_seq=?3, note_seq=?4",
+        params![chat_id, input.project_id, seq, note_seq, now_ms()],
     )?;
     if let Some(seq) = seq {
         log(&tx, &input.project_id, Some(seq), "chat", chat_id)?;
     }
     tx.commit()?;
-    Ok(json!({"chatId": chat_id, "projectId": input.project_id, "ticketId": seq.map(|s| format!("T-{s}"))}))
+    Ok(json!({"chatId": chat_id, "projectId": input.project_id, "ticketId": seq.map(|s| format!("T-{s}")), "noteId": note_seq.map(|s| format!("N-{s}"))}))
 }
 
 /// The link of one chat, for the node's prompt and the chat screen.

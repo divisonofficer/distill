@@ -172,15 +172,15 @@ export const ticketsApi = {
 // The chat is bound to the project and ticket only when its first message is sent, so closing the
 // chat unsent leaves no trace.
 const PENDING = 'postudio.chat-link.';
-export function stashChatLink(chatId: string, projectId: string, ticketId: string | null): void {
-	try { sessionStorage.setItem(PENDING + chatId, JSON.stringify({ projectId, ticketId })); } catch { /* optional */ }
+export function stashChatLink(chatId: string, projectId: string, ticketId: string | null, noteId: string | null = null): void {
+	try { sessionStorage.setItem(PENDING + chatId, JSON.stringify({ projectId, ticketId, noteId })); } catch { /* optional */ }
 }
 export async function flushChatLink(chatId: string): Promise<void> {
 	let raw: string | null = null;
 	try { raw = sessionStorage.getItem(PENDING + chatId); } catch { return; }
 	if (!raw) return;
 	try {
-		const link = JSON.parse(raw) as { projectId: string; ticketId: string | null };
+		const link = JSON.parse(raw) as { projectId: string; ticketId: string | null; noteId?: string | null };
 		const response = await fetch(`/api/chats/${encodeURIComponent(chatId)}/project`, json('PUT', link));
 		if (response.ok) sessionStorage.removeItem(PENDING + chatId);
 	} catch { /* kept for the next send */ }

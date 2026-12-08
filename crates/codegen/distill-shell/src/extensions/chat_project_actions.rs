@@ -107,7 +107,14 @@ enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         links: Option<Vec<NoteLink>>,
     },
-    /// Edits an idea, question or memory note (a decision is never edited).
+    /// One short fact for the project memory (setup, data, constraints, terms, people).
+    AddMemory {
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        text: String,
+    },
+    /// Edits an idea or question note (a decision is never edited).
     UpdateNote {
         project: String,
         note: String,
@@ -201,6 +208,9 @@ fn valid(action: &Action) -> bool {
                 && body.as_deref().is_none_or(|b| text_ok(b, MAX_TICKET_BODY))
                 && links.as_ref().is_none_or(|l| l.len() <= 10 && l.iter().all(note_link_ok))
         }
+        Action::AddMemory { project, label, text } => {
+            hex32(project) && text_ok(text, 200) && label.as_deref().is_none_or(|l| matches!(l, "셋업" | "데이터" | "제약" | "용어" | "사람" | "기타"))
+        }
         Action::UpdateNote { project, note, title, body, status } => {
             hex32(project)
                 && note_ref_ok(note)
@@ -215,16 +225,14 @@ fn note_default_status(kind: &str) -> &'static str {
     match kind {
         "idea" => "seed",
         "question" => "open",
-        "decision" => "recorded",
-        _ => "current",
+        _ => "active",
     }
 }
 fn note_status_ok(kind: &str, status: &str) -> bool {
     match kind {
-        "idea" => matches!(status, "seed" | "review" | "adopted" | "hold" | "dropped"),
+        "idea" => matches!(status, "seed" | "review" | "adopted" | "parked" | "dropped"),
         "question" => matches!(status, "open" | "answered"),
-        "decision" => status == "recorded",
-        "memory" => status == "current",
+        "decision" => status == "active",
         _ => false,
     }
 }
@@ -410,10 +418,13 @@ mod tests {
     fn note_proposals_are_validated() {
         let ok = format!(r#"{{"op":"create_note","project":"{P}","kind":"decision","title":"외부 카메라 기본","body":"이유","links":[{{"kind":"ticket","ref":"T-5"}},{{"kind":"evidence","ref":"{P}"}}]}}"#);
         let update = format!(r#"{{"op":"update_note","project":"{P}","note":"N-3","status":"review"}}"#);
-        let out = validate(&format!("{}\n{}", line(&ok), line(&update)), true);
-        assert_eq!(out.matches(RECEIPT).count(), 2, "{out}");
+        let memory = format!(r#"{{"op":"add_memory","project":"{P}","label":"셋업","text":"Piper 팔 + 손목 F/T"}}"#);
+        let out = validate(&format!("{}\n{}\n{}", line(&ok), line(&update), line(&memory)), true);
+        assert_eq!(out.matches(RECEIPT).count(), 3, "{out}");
         for bad in [
-            format!(r#"{{"op":"create_note","project":"{P}","kind":"todo","title":"x"}}"#),
+            format!(r#"{{"op":"create_note","project":"{P}","kind":"memory","title":"x"}}"#),
+            format!(r#"{{"op":"add_memory","project":"{P}","text":""}}"#),
+            format!(r#"{{"op":"add_memory","project":"{P}","label":"비밀","text":"x"}}"#),
             format!(r#"{{"op":"create_note","project":"{P}","kind":"decision","title":"x","status":"seed"}}"#),
             format!(r#"{{"op":"create_note","project":"{P}","kind":"idea","title":"x","links":[{{"kind":"chat","ref":"abc"}}]}}"#),
             format!(r#"{{"op":"create_note","project":"{P}","kind":"idea","title":"x","links":[{{"kind":"ticket","ref":"5"}}]}}"#),

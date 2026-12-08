@@ -447,7 +447,7 @@ busy = false;
 {/if}
 {#if loading && !accounts.length}<p role="status" class="text-sm text-neutral-500">계정 목록을 불러오는 중이에요.</p>{/if}
 {#if listed.length}
-<ul class="overflow-hidden rounded-2xl border border-neutral-200 dark:border-neutral-800">
+<ul class="rounded-2xl border border-neutral-200 dark:border-neutral-800 [&>li:first-child>div:first-child]:rounded-t-2xl [&>li:last-child>div:first-child]:rounded-b-2xl">
 {#each listed as account (account.id)}
 {@const tone = toneOf(account)}
 {@const percent = percentOf(account)}
@@ -476,7 +476,7 @@ busy = false;
 {:else if tone === 'pending'}<button type="button" disabled={loginJobs[account.id]?.canceling} class="h-8 rounded-lg border border-neutral-300 px-3 text-xs font-semibold disabled:opacity-40" onclick={() => void cancelLogin(account.id)}>{loginJobs[account.id]?.canceling ? '취소 중…' : '취소'}</button>{/if}
 <button type="button" class="inline-flex size-8 items-center justify-center rounded-lg text-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-800" aria-label={`${account.label} 메뉴`} aria-haspopup="menu" aria-expanded={menuId === account.id} onclick={() => (menuId = menuId === account.id ? '' : account.id)}><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
 {#if menuId === account.id}
-<div role="menu" class="absolute right-3.5 top-12 z-20 flex w-48 flex-col gap-0.5 rounded-xl border border-neutral-200 bg-white p-1.5 shadow-lg dark:border-neutral-700 dark:bg-neutral-900">
+<div role="menu" class="absolute right-3.5 top-12 z-30 flex w-48 flex-col gap-0.5 rounded-xl border border-neutral-200 bg-white p-1.5 shadow-lg dark:border-neutral-700 dark:bg-neutral-900">
 <button type="button" role="menuitem" class="h-9 rounded-lg px-2.5 text-left text-[13px] hover:bg-neutral-100 dark:hover:bg-neutral-800" onclick={() => { menuId = ''; beginRename(account); }}>이름 변경</button>
 <button type="button" role="menuitem" class="h-9 rounded-lg px-2.5 text-left text-[13px] hover:bg-neutral-100 disabled:opacity-40 dark:hover:bg-neutral-800" disabled={busy || !canStartWebLogin() || isActiveLogin(account.id)} onclick={() => { menuId = ''; void startLogin(account); }}>다시 로그인</button>
 <button type="button" role="menuitem" class="h-9 rounded-lg px-2.5 text-left text-[13px] hover:bg-neutral-100 dark:hover:bg-neutral-800" onclick={() => { menuId = ''; void logout(account); }}>로그아웃</button>

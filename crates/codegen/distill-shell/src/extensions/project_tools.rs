@@ -54,9 +54,9 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "note_search".into(),
-            description: Some("Search the project's notes: ideas, open questions, recorded decisions (with their reasons) and pinned memory. Filter by kind or status, or search by words in the title and text. Use it when the owner asks why something was decided, what ideas exist, or what is still open. Cite results by id, like “결정 N-4 (12/10)”. Read-only.".into()),
+            description: Some("Search the project's notes: ideas, open questions and recorded decisions (with their reasons; superseded ones are marked). Filter by kind or status, or search by words in the title and text. Use it when the owner asks why something was decided, what ideas exist, or what is still open. Cite results by number, like “결정 #3 (12/10)”. Read-only.".into()),
             parameters: json!({"type":"object","additionalProperties":false,"properties":{
-                "query":{"type":"string","maxLength":200},"kind":{"type":"string","enum":["idea","question","decision","memory"]},
+                "query":{"type":"string","maxLength":200},"kind":{"type":"string","enum":["idea","question","decision"]},
                 "status":{"type":"string","maxLength":16},"limit":{"type":"integer","minimum":1,"maximum":12,"default":8},"projectId":project_id
             }}),
         },
