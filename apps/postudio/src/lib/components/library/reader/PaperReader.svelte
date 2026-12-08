@@ -676,7 +676,8 @@
   void find().catch(() => { if (!cancelled) bodyLookup = 'missing'; });
   return () => { cancelled = true; };
  });
- let focusMarks = $state.raw<QuoteMatch['rects']>([]), focusState = $state<'idle' | 'found' | 'missing'>('idle');
+ let focusMarks = $state.raw<QuoteMatch['rects']>([]), focusState = $state<'idle' | 'found' | 'missing'>('idle'), focusBandClosed = $state(false);
+ let focusTimer: ReturnType<typeof setTimeout> | undefined;
  function focusIfReady(number: number) {
   if (!focus || number !== focus.page) return;
   const target = sheet(number), layer = target?.querySelector<HTMLElement>('.textLayer[data-ready]');
@@ -684,11 +685,14 @@
   if (!focus.quote) { focusMarks = []; focusState = 'missing'; return; }
   const found = locateQuote(layer, target, focus.quote);
   focusMarks = found.rects; focusState = found.rects.length ? 'found' : 'missing';
+  clearTimeout(focusTimer);
+  // The yellow mark says "here" and then gets out of the way.
+  if (found.rects.length) focusTimer = setTimeout(() => { focusMarks = []; }, 2600);
   if (found.rects.length) jump(number, Math.max(0, found.rects[0].y * target.offsetHeight - 30));
  }
  $effect(() => {
   const wanted = focus;
-  focusMarks = []; focusState = 'idle';
+  focusMarks = []; focusState = 'idle'; focusBandClosed = false; clearTimeout(focusTimer);
   if (!wanted || !pdf) return;
   const target = Math.min(Math.max(1, wanted.page), pdf.numPages);
   untrack(() => changePage(target));
@@ -816,9 +820,9 @@
    {#if sourceUrl}<button class="icon" type="button" aria-label="논문 정보" title="논문 정보" aria-expanded={infoOpen} onclick={openInfo}>ⓘ</button>{/if}
   </div>
  </nav>
- {#if focus?.quote && focusState === 'missing'}
+ {#if focus?.quote && focusState === 'missing' && !focusBandClosed}
   <details class="evidence-excerpt" open>
-   <summary>PDF {focus.page}쪽 · 저장한 구절의 위치를 찾지 못했어요</summary>
+   <summary>PDF {focus.page}쪽 · 저장한 구절의 위치를 찾지 못했어요 <button type="button" class="band-close" aria-label="닫기" onclick={(event) => { event.preventDefault(); focusBandClosed = true; }}>닫기</button></summary>
    <blockquote>{focus.quote}</blockquote>
   </details>
  {/if}
@@ -1005,7 +1009,7 @@
          <div class="textLayer"></div>
          <div class="citation-links"></div>
          {#if focus?.page === number && focusMarks.length}
-          <div class="evidence-layer selection-evidence">{#each focusMarks as mark}<span aria-hidden="true" class="evidence-mark" style:left={`${mark.x * 100}%`} style:top={`${mark.y * 100}%`} style:width={`${mark.width * 100}%`} style:height={`${mark.height * 100}%`}></span>{/each}</div>
+          <div class="evidence-layer selection-evidence focus-layer">{#each focusMarks as mark}<span aria-hidden="true" class="evidence-mark" style:left={`${mark.x * 100}%`} style:top={`${mark.y * 100}%`} style:width={`${mark.width * 100}%`} style:height={`${mark.height * 100}%`}></span>{/each}</div>
          {/if}
          {#if activeEvidence?.page === number && marks.length}
           <div class="evidence-layer" class:selection-evidence={activeEvidence.kind === 'selection'}>
@@ -1121,6 +1125,10 @@
   .pal { left:auto; right:64px; bottom:12px; transform:none; animation-name:dock-pop-side; }
   .modetip { left:auto; right:64px; bottom:12px; transform:none; animation-name:dock-pop-side,dock-fade; }
  }
+ .focus-layer { animation:focus-fade 2.6s ease forwards; }
+ @keyframes focus-fade { 0%,75% { opacity:1; } 100% { opacity:0; } }
+ @media (prefers-reduced-motion: reduce) { .focus-layer { animation:none; } }
+ .band-close { margin-left:8px; border:0; background:transparent; color:#1f48a3; font:inherit; font-size:12px; font-weight:600; text-decoration:underline; cursor:pointer; }
  .upload-note { font-size:12px; font-weight:600; color:#55555a; padding:0 8px; white-space:nowrap; }
  .zoom { position:relative; padding-inline:5px 4px; }
  .zoom::before { content:''; position:absolute; inset:5px auto 5px 0; border-left:1px solid #e6e6e8; }

@@ -4,6 +4,16 @@
  let { client, fixture = false, initialPaperId = null, onopenpdf, sharing }: { client: LibraryClient; fixture?: boolean; initialPaperId?: string | null; onopenpdf?: (paper: PaperSummary) => void; sharing?: Snippet } = $props();
  import { ensurePaperMetadata, paperMeta, type PaperMeta } from '$lib/library/paper-metadata';
  import AddToProject from '$lib/components/projects/AddToProject.svelte';
+ import { projectsApi, type PaperProject } from '$lib/projects';
+ let inProjects = $state.raw<PaperProject[]>([]);
+ $effect(() => {
+  const paper = detail?.paper;
+  inProjects = [];
+  if (!paper) return;
+  let cancelled = false;
+  void projectsApi.byPaper({ arxivId: paper.arxivId ?? undefined, doi: paper.doi ?? undefined, paperId: paper.paperId }).then((found) => { if (!cancelled) inProjects = found; }).catch(() => {});
+  return () => { cancelled = true; };
+ });
  // Records captured from tool activity can lack a title/authors; the reader tab fills them from arXiv, so the list does too.
  const metaFor = (paper: PaperSummary): PaperMeta | undefined => paper.arxivId ? ($paperMeta[paper.arxivId] ?? $paperMeta[paper.arxivId.replace(/v[1-9]\d*$/, '')]) : undefined;
  const needsMeta = (paper: PaperSummary) => !!paper.arxivId && (!paper.authors.length || /^arXiv[\s:]?\d{4}\.\d{4,5}/i.test(paper.title.trim()));
@@ -143,6 +153,7 @@
     <h3>{titleOf(detail.paper)}</h3><p>{authorsOf(detail.paper).join(', ') || '저자 정보 없음'}</p>
     <p>{detail.paper.saved ? '보관됨' : '발견됨'} · {detail.paper.venue ?? '발행처 정보 없음'} · {detail.paper.publishedAt ?? '발행일 정보 없음'}</p>
     <p class="muted">{detail.paper.arxivId ? `arXiv:${detail.paper.arxivId}` : ''} {detail.paper.doi ? `DOI:${detail.paper.doi}` : ''}</p>
+    {#if inProjects.length}<p class="project-chips">{#each inProjects as found (found.projectId)}<a class="project-chip" href={`/projects/${found.projectId}`}>프로젝트: {found.name} · 근거 {found.evidenceCount}</a>{/each}</p>{/if}
     {#if detail.paper.arxivId || detail.paper.doi}<p><AddToProject label="프로젝트에 근거로 추가" build={() => ({ paper: { ...(detail!.paper.arxivId ? { arxivId: detail!.paper.arxivId } : {}), ...(detail!.paper.doi ? { doi: detail!.paper.doi } : {}), title: titleOf(detail!.paper) }, origin: 'library' })} /></p>{/if}
     <div class="toolbar">
      <button disabled={selectionLocked || (!selected.some((p) => p.paperId === detail?.paper.paperId) && selected.length >= 50)} onclick={() => detail && toggle(detail.paper)}>{selected.some((p) => p.paperId === detail?.paper.paperId) ? '보관 선택 제외' : detail.paper.saved ? '보관함에 있음 · 다시 선택' : '보관 선택'}</button>
@@ -193,4 +204,6 @@
  .paper-copy { min-width: 0; } .title { text-align: left; border: 0; padding: 0; font-weight: 600; font-size: 14px; line-height: 1.4; } p,li { overflow-wrap: anywhere; } .empty { padding: 2rem .5rem; } .note { padding: 10px 12px; border: 1px solid var(--lib-memo-line); border-radius: 10px; background: var(--lib-memo); margin-top: .7rem; } .note p { white-space: pre-wrap; }
  [role=alert] { color: #c74848; margin: .8rem 0; } .batch li,.detail li { margin: .5rem 0; } button:focus-visible,a:focus-visible,input:focus-visible { outline: 2px solid #4383dc; outline-offset: 3px; }
  @media (max-width: 480px) { .library { padding: .8rem; } section { padding: .7rem; } }
+ .project-chips { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
+ .project-chip { display:inline-flex; align-items:center; height:24px; padding:0 9px; border-radius:12px; background:#e8eefc; color:#1f48a3; font-size:12px; font-weight:600; text-decoration:none; }
 </style>

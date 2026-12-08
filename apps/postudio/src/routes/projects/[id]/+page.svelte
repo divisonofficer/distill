@@ -109,7 +109,7 @@
 				{#if renaming}
 					<form onsubmit={(event) => { event.preventDefault(); void patch({ name: nameDraft }); }} class="flex min-w-0 flex-1 gap-2"><input type="text" bind:value={nameDraft} maxlength="120" aria-label="프로젝트 이름" class="h-9 min-w-0 flex-1 rounded-lg border border-neutral-300 px-3 dark:border-neutral-700 dark:bg-neutral-900" /><button type="submit" class="h-9 rounded-lg border px-3 text-sm font-semibold">저장</button><button type="button" class="h-9 px-2 text-sm" onclick={() => (renaming = false)}>취소</button></form>
 				{:else}
-					<h2 class="min-w-0 flex-1 truncate text-xl font-bold">{project.name}{#if project.status === 'archived'} <span class="ml-1 rounded-full bg-neutral-200 px-2 text-xs font-semibold text-neutral-600 dark:bg-neutral-800">보관됨</span>{/if}</h2>
+					<h2 class="min-w-0 flex-1 truncate text-xl font-bold">{project.name}<span class="ml-2 inline-flex h-[22px] items-center rounded-full bg-neutral-100 px-2 align-middle text-[11px] font-semibold text-neutral-500 dark:bg-neutral-800" title="이 프로젝트는 이 기기에만 저장돼요">{location.hostname.split('.')[0]}</span>{#if project.status === 'archived'} <span class="ml-1 rounded-full bg-neutral-200 px-2 text-xs font-semibold text-neutral-600 dark:bg-neutral-800">보관됨</span>{/if}</h2>
 					<button type="button" class="h-8 rounded-lg border px-3 text-xs" onclick={() => { nameDraft = project!.name; renaming = true; }}>이름 바꾸기</button>
 					<button type="button" class="h-8 rounded-lg border px-3 text-xs" onclick={() => patch({ status: project!.status === 'active' ? 'archived' : 'active' })}>{project.status === 'active' ? '보관' : '보관 해제'}</button>
 					<button type="button" class="h-8 rounded-lg border px-3 text-xs text-red-700" onclick={removeProject}>지우기</button>
