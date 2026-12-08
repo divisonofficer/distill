@@ -21,6 +21,7 @@ pub mod interaction;
 pub mod keeper;
 pub mod library;
 mod library_pdf;
+mod library_upload;
 mod library_pdf_context;
 pub mod listen;
 pub mod models;
@@ -223,6 +224,7 @@ pub async fn run(mut cfg: NodeConfig) -> anyhow::Result<()> {
             connections: Some(connections),
             library: Some(library_store),
             library_pdf: Some(library_pdf),
+            library_dir: Some(cfg.state_dir.join("library")),
         },
     );
     let resolver: untrusted::CwdResolver = {
@@ -314,6 +316,7 @@ struct WebConfig {
     connections: Option<connections::Connections>,
     library: Option<library::LibraryStore>,
     library_pdf: Option<library_pdf::PdfService>,
+    library_dir: Option<PathBuf>,
     untrusted_origin: Option<String>,
     blocked_ports: ports::PortPolicy,
     research: Option<research::ResearchService>,
@@ -390,6 +393,13 @@ fn trusted_services_router(
         .unwrap_or_default();
     let guarded = Router::new()
         .merge(sharing_owner)
+        .merge(
+            web.library
+                .clone()
+                .zip(web.library_dir)
+                .map(|(store, dir)| library_upload::router(store, dir))
+                .unwrap_or_default(),
+        )
         .merge(web.library.map(library::router).unwrap_or_default())
         .merge(web.library_pdf.map(library_pdf::router).unwrap_or_default())
         .merge(chat)

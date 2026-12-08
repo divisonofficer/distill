@@ -18,7 +18,14 @@ function openPaper(event: MouseEvent, source: ChatSource, viewer: string | undef
 }
 const isFailed = (status: string) => status === '검색을 완료하지 못함' || status === '본문을 가져오지 못함' || status === '그림을 가져오지 못함';
 const current = $derived(calls.at(-1));
-const summary = $derived(calls.every((call) => call.label === 'alphaXiv 논문 검색') ? `논문 ${calls.length}번 검색` : `도구 ${calls.length}개 사용`);
+const searchCount = $derived(calls.filter((call) => call.label === 'alphaXiv 논문 검색').length);
+const doneCount = $derived(calls.filter((call) => call.status !== '실행 중…').length);
+// Activity: one kind reads "논문 3번 검색", a mix reads "논문 3번 검색 · 논문 16편 확인" or "도구 N개 사용".
+const summary = $derived.by(() => {
+ if (calls.every((call) => call.label === 'alphaXiv 논문 검색')) return `논문 ${calls.length}번 검색`;
+ if (papersOnly && searchCount) return `논문 ${searchCount}번 검색${sources.length ? ` · 논문 ${sources.length}편 확인` : ''}`;
+ return `도구 ${calls.length}개 사용`;
+});
 const failed = $derived(calls.some((call) => isFailed(call.status)));
 const uniqueCalls = $derived.by(() => {
  const seen = new Set<string>();
@@ -68,7 +75,7 @@ const uniqueCalls = $derived.by(() => {
 {:else if !showSources && calls.length}
  {#if live}
   <div class="mb-2 rounded-xl border border-[#d7e2fa] bg-[#f8faff] dark:border-blue-900 dark:bg-blue-950/30">
-   <div role="status" class="flex min-h-10 min-w-0 items-center gap-2 px-3 text-[13.5px] font-semibold"><span class="spinner" aria-hidden="true"></span><span class="min-w-0 grow truncate">{writing ? '답변 쓰는 중' : `${current?.label ?? '도구'} 실행 중`}</span><span class="font-mono text-xs text-blue-700 dark:text-blue-300">{calls.length}</span></div>
+   <div role="status" class="flex min-h-10 min-w-0 items-center gap-2 px-3 text-[13.5px] font-semibold"><span class="spinner" aria-hidden="true"></span><span class="shimmer min-w-0 grow truncate">{writing ? '답변 쓰는 중' : `${current?.label ?? '도구'} 실행 중`}</span><span class="font-mono text-xs text-blue-700 dark:text-blue-300" aria-label={`${calls.length}개 중 ${doneCount}개 완료`}>{doneCount}/{calls.length}</span></div>
    {@render rows()}
   </div>
  {:else}
@@ -82,5 +89,8 @@ const uniqueCalls = $derived.by(() => {
 <style>
 .spinner { width: 14px; height: 14px; flex-shrink: 0; border: 2px solid #d7e2fa; border-top-color: #2b59c3; border-radius: 50%; animation: rotate 1s linear infinite; }
 @keyframes rotate { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+.shimmer { background: linear-gradient(90deg, currentColor 35%, color-mix(in srgb, currentColor 35%, transparent) 50%, currentColor 65%) 0 0 / 250% 100%; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; animation: shimmer 1.8s linear infinite; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+/* A progress indicator that stops reads as a hang; reduced motion slows the spinner and keeps the label solid. */
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } .shimmer { animation: none; background: none; -webkit-text-fill-color: currentColor; } }
 </style>

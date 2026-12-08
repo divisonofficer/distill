@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-const MAX_PDF: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_PDF: usize = 64 * 1024 * 1024;
 const MAX_CACHE: usize = 64 * 1024 * 1024;
 const MAX_CACHE_ENTRIES: usize = 8;
 const CACHE_TTL: Duration = Duration::from_secs(3600);
@@ -210,10 +210,10 @@ async fn serve_pdf(
     };
     pdf_response(bytes, range)
 }
-fn error(status: StatusCode, code: &str) -> Response {
+pub(crate) fn error(status: StatusCode, code: &str) -> Response {
     (status, axum::Json(serde_json::json!({"error": code}))).into_response()
 }
-fn range_error(length: Option<usize>) -> Response {
+pub(crate) fn range_error(length: Option<usize>) -> Response {
     let mut response = error(StatusCode::RANGE_NOT_SATISFIABLE, "invalid_range");
     if let Some(length) = length {
         response.headers_mut().insert(
@@ -255,7 +255,7 @@ fn parse_range(value: &str, length: usize) -> Result<(usize, usize), RangeError>
     }
     Ok((start, end.min(length - 1)))
 }
-fn pdf_response(bytes: Bytes, range: Option<&str>) -> Response {
+pub(crate) fn pdf_response(bytes: Bytes, range: Option<&str>) -> Response {
     let length = bytes.len();
     let (status, body, content_range) = if let Some(range) = range {
         match parse_range(range, length) {

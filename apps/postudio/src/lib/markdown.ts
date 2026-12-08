@@ -50,6 +50,31 @@ export function citationUrlKey(value: string): string | undefined {
 	} catch { /* Not an absolute public URL. */ }
 }
 
+
+// The server stores each page citation on its own line so it cannot break a table/list/equation,
+// which renders as one paragraph per chip. Reading flow wants them at the end of the sentence they
+// support: move chip-only paragraphs into the preceding text block (paragraph or list item).
+const CHIP_ONLY = /<p>((?:<button type="button" data-page-evidence="\d+"[\s\S]*?<\/button>\s*)+)<\/p>\n?/g;
+const LIST_ENDS = ['</p>\n</li>\n</ol>\n', '</p>\n</li>\n</ul>\n', '</li>\n</ol>\n', '</li>\n</ul>\n'];
+export function inlineEvidenceChips(html: string): string {
+	if (!html.includes('data-page-evidence')) return html;
+	let out = '';
+	let last = 0;
+	for (const match of html.matchAll(CHIP_ONLY)) {
+		out += html.slice(last, match.index);
+		last = match.index + match[0].length;
+		const chips = ` ${match[1].trim()}`;
+		const listEnd = LIST_ENDS.find((end) => out.endsWith(end));
+		if (listEnd) {
+			const tail = listEnd.startsWith('</p>') ? listEnd.slice(4) : listEnd;
+			const body = out.slice(0, out.length - listEnd.length);
+			out = listEnd.startsWith('</p>') ? `${body}${chips}</p>${tail}` : `${body}${chips}${listEnd}`;
+		} else if (out.endsWith('</p>\n') && !out.slice(out.lastIndexOf('<p>')).includes('katex-display')) {
+			out = `${out.slice(0, -'</p>\n'.length)}${chips}</p>\n`;
+		} else out += match[0];
+	}
+	return out + html.slice(last);
+}
 /** Markdown to HTML. Output is always sanitized before it reaches `{@html}`. */
 export function renderMarkdown(src: string, citations: readonly { url: string }[] = [], evidencePage?: number, pageCitations: readonly {page:number;quote:string|null}[] = []): string {
 	const indices = new Map(citations.map((source, index) => [citationUrlKey(source.url), index + 1]));
@@ -82,6 +107,6 @@ export function renderMarkdown(src: string, citations: readonly { url: string }[
 		},
 		renderer() { return `<button type="button" data-paper-evidence="1" class="paper-evidence-inline" aria-label="논문 근거 PDF ${evidencePage}쪽"><span aria-hidden="true">1</span> p.${evidencePage}</button>`; },
 	}] : [])] }) : md;
-	const html = parser.parse(src, { async: false }) as string;
+	const html = inlineEvidenceChips(parser.parse(src, { async: false }) as string);
 	return DOMPurify.sanitize(html);
 }

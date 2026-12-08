@@ -115,3 +115,43 @@ export function errorMessage(error: unknown): string {
  }
  return '서재에 연결할 수 없어요. 로컬 서버 연결을 확인하고 다시 시도해 주세요.';
 }
+
+/** PDFs the owner uploads for papers the server cannot fetch (paywalled, no arXiv copy). Local only. */
+export const MAX_UPLOAD_PDF = 40 * 1024 * 1024;
+export type UploadedPdf = { hasPdf: boolean; size?: number };
+const paperPdfPath = (paperId: string) => `/api/library/papers/${encodeURIComponent(paperId)}`;
+async function uploadError(response: Response): Promise<Error> {
+	const code = await response.json().then((body: { error?: string }) => body.error).catch(() => undefined);
+	const messages: Record<string, string> = {
+		not_a_pdf: 'PDF 파일이 아니에요.', pdf_too_large: 'PDF가 40 MiB를 넘어요.', pdf_quota_exceeded: '올린 PDF 저장 한도에 도달했어요.',
+		paper_not_found: '서재에서 이 논문을 찾을 수 없어요.', invalid_base64: '파일을 읽지 못했어요.'
+	};
+	return new Error(messages[code ?? ''] ?? `PDF를 처리하지 못했어요 (${response.status}).`);
+}
+export async function paperPdfStatus(paperId: string, signal?: AbortSignal): Promise<UploadedPdf> {
+	const response = await fetch(`${paperPdfPath(paperId)}/pdf-status`, { signal });
+	if (!response.ok) throw await uploadError(response);
+	return (await response.json()) as UploadedPdf;
+}
+function base64Of(file: Blob): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onerror = () => reject(new Error('파일을 읽지 못했어요.'));
+		reader.onload = () => resolve(String(reader.result).slice(String(reader.result).indexOf(',') + 1));
+		reader.readAsDataURL(file);
+	});
+}
+export async function uploadPaperPdf(paperId: string, file: File): Promise<UploadedPdf> {
+	if (file.size > MAX_UPLOAD_PDF) throw new Error('PDF가 40 MiB를 넘어요.');
+	const head = new TextDecoder().decode(await file.slice(0, 5).arrayBuffer());
+	if (head !== '%PDF-') throw new Error('PDF 파일이 아니에요.');
+	const response = await fetch(`${paperPdfPath(paperId)}/pdf`, {
+		method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dataBase64: await base64Of(file) })
+	});
+	if (!response.ok) throw await uploadError(response);
+	return (await response.json()) as UploadedPdf;
+}
+export async function deletePaperPdf(paperId: string): Promise<void> {
+	const response = await fetch(`${paperPdfPath(paperId)}/pdf`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' } });
+	if (!response.ok && response.status !== 404) throw await uploadError(response);
+}

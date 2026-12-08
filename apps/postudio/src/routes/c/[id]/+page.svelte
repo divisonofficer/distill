@@ -63,6 +63,7 @@ import { readChatTextFiles, CHAT_ATTACHMENT_HELP } from '$lib/chat-attachments';
 import type { TextFileIn } from '$lib/types';
 import HistorySkeleton from '$lib/components/HistorySkeleton.svelte';
 import Markdown from '$lib/components/Markdown.svelte';
+import StreamingMarkdown from '$lib/components/StreamingMarkdown.svelte';
 import ChatToolActivity from '$lib/components/ChatToolActivity.svelte';
 import { splitChatActivity, splitLiveChatProgress } from '$lib/chat-activity';
 import ChatPaperReference from '$lib/components/library/reader/ChatPaperReference.svelte';
@@ -1161,7 +1162,7 @@ ui.drawerOpen = true;
 <div role="status" class="mt-2 flex items-center gap-2 text-sm font-medium text-neutral-600 dark:text-neutral-300"><span class="pending-dots" aria-hidden="true"><span></span><span></span><span></span></span>{live.phase === 'pdf' ? '논문 페이지 준비 중' : live.phase === 'writing' ? '답변 작성 중' : '응답 준비 중'}</div>
 {/if}
 {#if live.draft.trim()}
-<div class="break-words text-[15.5px] leading-7" aria-label="작성 중인 답변"><Markdown text={live.draft} /><span class="stream-caret" aria-hidden="true"></span></div>
+<div class="break-words text-[15.5px] leading-7" aria-label="작성 중인 답변"><StreamingMarkdown text={live.draft} /><span class="stream-caret" aria-hidden="true"></span></div>
 {/if}
 {/if}
 </article>
@@ -1258,7 +1259,7 @@ ui.drawerOpen = true;
 <div class="flex items-center gap-2">
 <SpeechDictation id={`chat-speech-${encodeURIComponent(activeChatId)}`} disabled={saving || selectedParentMissing} onappend={appendDictation} onpreview={(text) => (voicePreview = text)} />
 {#if saving && !draft.trim() && !textFiles.length}
-<button type="button" disabled aria-label="응답 생성 중 · 이 서버는 중지를 지원하지 않아요" title="이 서버는 응답 중지를 지원하지 않아요" class="flex size-9 items-center justify-center rounded-full bg-neutral-500 text-white"><span aria-hidden="true" class="size-4 rounded-full border-2 border-white/40 border-t-white motion-safe:animate-spin"></span></button>
+<button type="button" disabled aria-label="응답 생성 중 · 이 서버는 중지를 지원하지 않아요" title="이 서버는 응답 중지를 지원하지 않아요" class="flex size-9 items-center justify-center rounded-full bg-neutral-500 text-white"><span aria-hidden="true" class="size-4 rounded-full border-2 border-white/40 border-t-white animate-spin motion-reduce:[animation-duration:2.4s]"></span></button>
 {:else}
 <button
  type="submit"
@@ -1327,6 +1328,8 @@ article .message-actions:focus-within, article .message-actions[open] { opacity:
 }
 
 @media (prefers-reduced-motion: reduce) {
-.chat-message-enter, .pending-dots > span, .stream-caret { animation: none; }
+.chat-message-enter { animation: none; }
+.pending-dots > span { animation-name: pending-dot-fade; animation-duration: 1.6s; }
+@keyframes pending-dot-fade { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
 }
 </style>

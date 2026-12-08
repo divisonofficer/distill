@@ -2,6 +2,12 @@
  import { onMount, type Snippet } from 'svelte';
  import { activityUrl, archiveRequest, errorMessage, pdfUrl, safeSourceUrl, type LibraryClient, type PaperSummary, type PaperDetail, type ArchiveRequest, type ArchiveResponse } from '$lib/library/client';
  let { client, fixture = false, initialPaperId = null, onopenpdf, sharing }: { client: LibraryClient; fixture?: boolean; initialPaperId?: string | null; onopenpdf?: (paper: PaperSummary) => void; sharing?: Snippet } = $props();
+ import { ensurePaperMetadata, paperMeta, type PaperMeta } from '$lib/library/paper-metadata';
+ // Records captured from tool activity can lack a title/authors; the reader tab fills them from arXiv, so the list does too.
+ const metaFor = (paper: PaperSummary): PaperMeta | undefined => paper.arxivId ? ($paperMeta[paper.arxivId] ?? $paperMeta[paper.arxivId.replace(/v[1-9]\d*$/, '')]) : undefined;
+ const needsMeta = (paper: PaperSummary) => !!paper.arxivId && (!paper.authors.length || /^arXiv[\s:]?\d{4}\.\d{4,5}/i.test(paper.title.trim()));
+ const titleOf = (paper: PaperSummary) => (needsMeta(paper) && metaFor(paper)?.title) || paper.title;
+ const authorsOf = (paper: PaperSummary) => paper.authors.length ? paper.authors : metaFor(paper)?.authors ?? [];
  let papers = $state.raw<PaperSummary[]>([]);
  let nextCursor = $state<string | null>(null);
  let query = $state('');
@@ -10,6 +16,10 @@
  let loading = $state(false);
  let listError = $state('');
  let detail = $state.raw<PaperDetail | null>(null);
+ $effect(() => {
+  const ids = [...papers, ...(detail ? [detail.paper] : [])].filter((paper) => needsMeta(paper) && !metaFor(paper)).map((paper) => paper.arxivId!);
+  if (ids.length) void ensurePaperMetadata(ids);
+ });
  let detailLoading = $state(false);
  let detailError = $state('');
  let activeId = $state<string | null>(null);
@@ -97,8 +107,8 @@
   <ul class="papers">
    {#each papers as paper (paper.paperId)}
     <li class:active={activeId === paper.paperId}>
-     <input type="checkbox" aria-label={`${paper.title} 보관 선택`} checked={selected.some((p) => p.paperId === paper.paperId)} disabled={selectionLocked || (selected.length >= 50 && !selected.some((p) => p.paperId === paper.paperId))} onchange={() => toggle(paper)} />
-     <div class="paper-copy"><button class="title" onclick={() => void openDetail(paper.paperId)}>{paper.title}</button><p>{paper.authors.join(', ') || '저자 정보 없음'}</p><p class="muted">{paper.arxivId ? `arXiv:${paper.arxivId}` : paper.doi ?? '식별자 없음'} · <span class="badge" class:saved={paper.saved}>{paper.saved ? '보관됨' : '발견됨'}</span> · 최근 활동 {date(paper.lastActivityAtUnixMs)}</p></div>
+     <input type="checkbox" aria-label={`${titleOf(paper)} 보관 선택`} checked={selected.some((p) => p.paperId === paper.paperId)} disabled={selectionLocked || (selected.length >= 50 && !selected.some((p) => p.paperId === paper.paperId))} onchange={() => toggle(paper)} />
+     <div class="paper-copy"><button class="title" onclick={() => void openDetail(paper.paperId)}>{titleOf(paper)}</button><p>{authorsOf(paper).join(', ') || '저자 정보 없음'}</p><p class="muted">{paper.arxivId ? `arXiv:${paper.arxivId}` : paper.doi ?? '식별자 없음'} · <span class="badge" class:saved={paper.saved}>{paper.saved ? '보관됨' : '발견됨'}</span> · 최근 활동 {date(paper.lastActivityAtUnixMs)}</p></div>
     </li>
    {/each}
   </ul>
@@ -129,7 +139,7 @@
    {#if detailLoading}<p role="status">상세 정보를 불러오는 중…</p>{/if}
    {#if detailError}<p role="alert">{detailError}</p><button onclick={() => activeId && void openDetail(activeId)}>상세 다시 불러오기</button>{/if}
    {#if detail}
-    <h3>{detail.paper.title}</h3><p>{detail.paper.authors.join(', ') || '저자 정보 없음'}</p>
+    <h3>{titleOf(detail.paper)}</h3><p>{authorsOf(detail.paper).join(', ') || '저자 정보 없음'}</p>
     <p>{detail.paper.saved ? '보관됨' : '발견됨'} · {detail.paper.venue ?? '발행처 정보 없음'} · {detail.paper.publishedAt ?? '발행일 정보 없음'}</p>
     <p class="muted">{detail.paper.arxivId ? `arXiv:${detail.paper.arxivId}` : ''} {detail.paper.doi ? `DOI:${detail.paper.doi}` : ''}</p>
     <div class="toolbar">

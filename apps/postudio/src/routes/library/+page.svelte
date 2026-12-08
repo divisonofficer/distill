@@ -3,7 +3,7 @@
  import { page } from '$app/state';
  import LibraryBrowser from '$lib/components/library/LibraryBrowser.svelte';
  import LibrarySharing from '$lib/components/library/LibrarySharing.svelte';
- import { libraryClient, paperForViewer, safeSourceUrl, type PaperSummary } from '$lib/library/client';
+ import { deletePaperPdf, libraryClient, paperForViewer, paperPdfStatus, safeSourceUrl, uploadPaperPdf, type PaperSummary } from '$lib/library/client';
  import PaperReader from '$lib/components/library/reader/PaperReader.svelte';
  import ReferenceLookup from '$lib/components/library/references/ReferenceLookup.svelte';
  import type { PaperSelectionAnchor, ReaderLocation } from '$lib/components/library/reader/reader-state';
@@ -17,6 +17,31 @@
  let selection = $state.raw<PaperSelectionAnchor | null>(null);
  let openError = $state(''), opening = $state(false), restored = $state(false);
  let navigationRevision = 0;
+ // Papers without a public arXiv copy: the owner can attach a PDF they downloaded themselves.
+ let uploadedFor = $state<string | null>(null), uploadBusy = $state(false), uploadError = $state('');
+ $effect(() => {
+  const paper = openedPaper;
+  uploadedFor = null; uploadError = '';
+  if (!paper || paper.arxivId || fixture || paper.paperId.startsWith('preview:')) return;
+  const abort = new AbortController();
+  paperPdfStatus(paper.paperId, abort.signal).then((status) => { if (!abort.signal.aborted && status.hasPdf) uploadedFor = paper.paperId; }).catch(() => {});
+  return () => abort.abort();
+ });
+ async function pickPdf(paper: PaperSummary, input: HTMLInputElement) {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  uploadBusy = true; uploadError = '';
+  try { await uploadPaperPdf(paper.paperId, file); if (openedPaper?.paperId === paper.paperId) uploadedFor = paper.paperId; }
+  catch (error) { uploadError = error instanceof Error ? error.message : 'PDF를 올리지 못했어요.'; }
+  finally { uploadBusy = false; }
+ }
+ async function removePdf(paper: PaperSummary) {
+  uploadBusy = true; uploadError = '';
+  try { await deletePaperPdf(paper.paperId); if (openedPaper?.paperId === paper.paperId) uploadedFor = null; }
+  catch (error) { uploadError = error instanceof Error ? error.message : 'PDF를 지우지 못했어요.'; }
+  finally { uploadBusy = false; }
+ }
  // Fixtures require an explicit development URL; API failures never switch data sources.
  const fixture = $derived(import.meta.env.DEV && page.url.searchParams.get('fixture') === '1');
  const client = $derived(fixture ? fixtureLibraryClient() : libraryClient());
@@ -108,12 +133,26 @@
     {#key openedPaper.paperId}
      {#if openedPaper.arxivId}
       <PaperReader arxivId={openedPaper.arxivId} title={openedPaper.title} initialLocation={currentLocation} onposition={trackPosition} onselect={selectedReference} onopenreference={openReference} onclose={closePdf} />
+     {:else if uploadedFor === openedPaper.paperId}
+      <div class="flex h-full min-h-0 flex-col">
+       <div class="flex items-center gap-2 border-b border-neutral-200 px-3 py-1.5 text-sm dark:border-neutral-800"><span class="min-w-0 flex-1 truncate">내가 올린 PDF · 이 기기에만 저장돼요</span><button type="button" disabled={uploadBusy} class="rounded border px-2 py-1 text-xs disabled:opacity-40" onclick={() => removePdf(openedPaper!)}>올린 PDF 지우기</button></div>
+       {#if uploadError}<p role="alert" class="px-3 py-1 text-sm text-red-700">{uploadError}</p>{/if}
+       <div class="min-h-0 flex-1"><PaperReader arxivId={`upload:${openedPaper.paperId}`} uploadedPaperId={openedPaper.paperId} title={openedPaper.title} onclose={closePdf} /></div>
+      </div>
      {:else}
-      <section aria-label="Reference metadata without PDF" class="p-4">
+      <section aria-label="PDF 없는 논문" class="space-y-3 p-4">
        <h2 class="font-semibold">{openedPaper.title}</h2><p>{openedPaper.authors.join(', ')}</p>
-       <p>No supported public arXiv PDF. This is metadata, not an extracted full text.</p>
-       {#if safeSourceUrl(openedPaper.sourceUrl)}<a class="underline" href={safeSourceUrl(openedPaper.sourceUrl)!} target="_blank" rel="noopener noreferrer">Source link ↗</a>{/if}
-       <button type="button" class="m-2 rounded border p-2" onclick={closePdf}>Close reader</button>
+       <p class="text-sm">공개 arXiv PDF가 없는 논문이에요. 출처에서 PDF를 받았다면 여기에 올려서 바로 읽을 수 있어요. 파일은 이 기기에만 저장되고 동기화·공유되지 않아요.</p>
+       {#if !fixture && !openedPaper.paperId.startsWith('preview:')}
+        <label class="inline-flex min-h-10 cursor-pointer items-center rounded border px-3 font-semibold aria-disabled:opacity-40" aria-disabled={uploadBusy}>
+         {uploadBusy ? '올리는 중…' : 'PDF 올려서 보기'}
+         <input type="file" accept="application/pdf,.pdf" class="sr-only" disabled={uploadBusy} onchange={(event) => pickPdf(openedPaper!, event.currentTarget)} />
+        </label>
+        <p class="text-xs text-neutral-600">PDF 파일만, 최대 40 MiB. 필기·인용 연결은 arXiv 논문에서만 쓸 수 있어요.</p>
+       {/if}
+       {#if uploadError}<p role="alert" class="text-sm text-red-700">{uploadError}</p>{/if}
+       {#if safeSourceUrl(openedPaper.sourceUrl)}<p><a class="underline" href={safeSourceUrl(openedPaper.sourceUrl)!} target="_blank" rel="noopener noreferrer">출처 링크 ↗</a></p>{/if}
+       <button type="button" class="rounded border p-2" onclick={closePdf}>리더 닫기</button>
       </section>
      {/if}
     {/key}

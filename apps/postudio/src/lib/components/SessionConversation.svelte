@@ -846,5 +846,5 @@ class="max-h-60 min-h-12 w-full resize-none bg-transparent p-0 text-[15px] leadi
 @keyframes run-spin { to { transform: rotate(360deg); } }
 @keyframes run-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(43,89,195,0); } 50% { box-shadow: 0 0 0 4px rgba(43,89,195,.10); } }
 @container (max-width: 560px) { .run-detail { display: none; } }
-@media (prefers-reduced-motion: reduce) { .composer-running, .run-spinner { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .composer-running { animation: none; } .run-spinner { animation-duration: 2.4s; } }
 </style>

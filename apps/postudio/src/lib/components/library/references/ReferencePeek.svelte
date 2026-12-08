@@ -1,5 +1,5 @@
 <script lang="ts">
- import { resolveReference, type ReferenceResolution } from '$lib/library/client';
+ import { pdfUrl, resolveReference, type ReferenceResolution } from '$lib/library/client';
  import type { PaperSelectionAnchor } from '../reader/reader-state';
  import { identifierSuggestions } from './selection-reference.js';
  import { prepareReferenceSearchDraft, type ReferenceSearchDraft } from './reference-draft.js';
@@ -96,6 +96,7 @@
 </div>
 <div class="actions">
  {#if arxivId}<button type="button" class="primary" onclick={openViewer} title={explicitArxiv ? undefined : 'OpenAlex에서 확인한 arXiv 사본'}>뷰어로 열기</button>{/if}
+ {#if arxivId && pdfUrl(arxivId)}<a href={pdfUrl(arxivId)} target="_blank" rel="noopener noreferrer" title="이 앱을 거쳐 PDF를 브라우저 새 탭에서 열어요">PDF 새 탭 ↗</a>{/if}
  {#if match && onopen}<button type="button" onclick={() => onopen?.(match!.paperId)}>서재에서 보기</button>
  {:else if savedPaperId}{#if onopen}<button type="button" onclick={() => onopen?.(savedPaperId!)}>서재에 추가됨 · 보기</button>{:else}<span class="done">서재에 추가됨</span>{/if}
  {:else if (doi || arxivId) && !checking}<button type="button" disabled={saving} onclick={saveToLibrary}>{saving ? '추가 중…' : saveFailed ? '다시 시도' : '서재에 추가'}</button>{/if}

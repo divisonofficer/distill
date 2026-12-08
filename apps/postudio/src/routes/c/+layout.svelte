@@ -131,7 +131,7 @@
       {@const active = !resource && tab.paper.arxivId === paper.arxivId}
       {#if active || resident.includes(tab.paper.arxivId)}
        <div class="reader-document absolute inset-0" class:inactive-document={!active} inert={!active} aria-hidden={active ? undefined : true}>
-        <PaperReader arxivId={tab.paper.arxivId} title={tabTitle(tab.paper.arxivId, tab.paper.title)} initialLocation={tab.location} enabled={active} onposition={trackChatPaper} onclose={$chatReader.tabs.length === 1 ? () => closeChatPaper() : undefined} onopenreference={openReference} onopenarxiv={showChatPaperReference} oncontinuechat={page.params.id ? continueInChat : undefined} onselect={page.params.id ? select : undefined} selectionMode="draft" resizing={dragging} evidence={active ? $readerEvidence : null} onEvidenceVersionMismatch={retryPageEvidenceSource} onclearEvidence={() => readerEvidence.set(null)} onEvidenceReturn={returnToEvidenceAnswer} />
+        <PaperReader arxivId={tab.paper.arxivId} title={tabTitle(tab.paper.arxivId, tab.paper.title)} bare={$chatReader.tabs.length > 1} initialLocation={tab.location} enabled={active} onposition={trackChatPaper} onclose={$chatReader.tabs.length === 1 ? () => closeChatPaper() : undefined} onopenreference={openReference} onopenarxiv={showChatPaperReference} oncontinuechat={page.params.id ? continueInChat : undefined} onselect={page.params.id ? select : undefined} selectionMode="draft" resizing={dragging} evidence={active ? $readerEvidence : null} onEvidenceVersionMismatch={retryPageEvidenceSource} onclearEvidence={() => readerEvidence.set(null)} onEvidenceReturn={returnToEvidenceAnswer} />
        </div>
       {/if}
      {/each}

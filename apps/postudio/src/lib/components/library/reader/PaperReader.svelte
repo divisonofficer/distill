@@ -2,7 +2,7 @@
  import { tick, untrack } from 'svelte';
  import ReferenceLookup from '../references/ReferenceLookup.svelte';
  import ReferencePeek from '../references/ReferencePeek.svelte';
- import { normalizePdfQuote, quoteRects } from './pdf-evidence';
+ import { locateQuote, normalizePdfQuote, type QuoteMatch } from './pdf-evidence';
  import type { PaperEvidence } from '$lib/library/chat-paper-context';
  import { loadNotes, memoSharing, saveMemo, type Memo, type NoteView } from './reader-notes';
  import SheetAnnotations from './SheetAnnotations.svelte';
@@ -11,8 +11,12 @@
  import type { PDFDocumentProxy, PDFDocumentLoadingTask, RenderTask, TextLayer } from 'pdfjs-dist';
  import { boundedPosition, pdfPath, positionKey, selectionRects, validArxivId, type PaperSelectionAnchor, type ReaderLocation } from './reader-state';
 
- let { arxivId, title, onclose, onselect, selectionMode = 'manual', selectionLabel = '참고문헌 행으로 검토', initialLocation, onposition, onopenreference, onopenarxiv, oncontinuechat, resizing = false, enabled = true, evidence, onclearEvidence, onEvidenceReturn, onEvidenceVersionMismatch }: {
+ let { arxivId, title, uploadedPaperId, bare = false, onclose, onselect, selectionMode = 'manual', selectionLabel = '참고문헌 행으로 검토', initialLocation, onposition, onopenreference, onopenarxiv, oncontinuechat, resizing = false, enabled = true, evidence, onclearEvidence, onEvidenceReturn, onEvidenceVersionMismatch }: {
   arxivId: string; title: string; onclose?: () => void;
+  /** A PDF the owner uploaded for a library paper: loaded by paperId, no notes/annotations yet. `arxivId` is then only a unique document key. */
+  uploadedPaperId?: string;
+  /** The host already shows a tab for this paper: drop the title bar and keep its id/link in the control row. */
+  bare?: boolean;
   initialLocation?: ReaderLocation | null;
   onposition?: (location: ReaderLocation) => void;
   /** Explicit user action only; parent prepares a draft, never auto-sends. */
@@ -31,6 +35,7 @@
  } = $props();
  // Tabs replace their position records on scroll; only a different ID may reload the PDF.
  const documentId = $derived(arxivId);
+ const uploaded = $derived(!!uploadedPaperId);
  let pdf = $state.raw<PDFDocumentProxy | null>(null);
  let page = $state(1), zoom = $state(1), retry = $state(0);
  let layout = $state<'one' | 'two'>('one'), fit = $state(true);
@@ -70,7 +75,7 @@
    try { const result = await loadNotes(id,abort.signal); if (!abort.signal.aborted && sequence === request) notes = result; }
    catch { if (!abort.signal.aborted && sequence === request && !notes.length) noteError = '메모를 불러오지 못했어요.'; }
   };
-  void refreshNotes();
+  if (!uploadedPaperId) void refreshNotes();
   const timer = setInterval(() => { if (enabled && window.document.visibilityState === 'visible') void refreshNotes(); }, 12000);
   return () => { abort.abort(); clearInterval(timer); };
  });
@@ -267,7 +272,7 @@
   if (validArxivId(id)) void untrack(() => loadInfo(id));
   async function load() {
    try {
-    const path = pdfPath(id);
+    const path = uploadedPaperId ? `/api/library/papers/${encodeURIComponent(uploadedPaperId)}/pdf` : pdfPath(id);
     // PDF.js may hide HTTP details after worker transport. Read one byte first
     // so an API size limit or unavailable file can be reported accurately.
     const response = await fetch(path, { headers: { Range: 'bytes=0-0' }, signal: request.signal });
@@ -322,7 +327,7 @@
    } catch (error) {
     if (!cancelled) {
      const status = (error as { status?: number })?.status;
-     failure = !validArxivId(id) ? '잘못된 arXiv 식별자예요.' : status === 404 ? '공개 PDF 없음 · 유료·접근 제한 논문은 우회해서 받지 않아요.' : status === 413 ? 'PDF가 용량 제한(64 MiB)을 초과했어요.' : 'PDF를 가져오지 못했어요. 연결이나 arXiv 응답을 확인한 뒤 다시 시도하세요.';
+     failure = uploadedPaperId ? (status === 404 ? '올린 PDF를 찾을 수 없어요. 서재에서 다시 올려 주세요.' : 'PDF를 가져오지 못했어요. 연결을 확인한 뒤 다시 시도하세요.') : !validArxivId(id) ? '잘못된 arXiv 식별자예요.' : status === 404 ? '공개 PDF 없음 · 유료·접근 제한 논문은 우회해서 받지 않아요.' : status === 413 ? 'PDF가 용량 제한(64 MiB)을 초과했어요.' : 'PDF를 가져오지 못했어요. 연결이나 arXiv 응답을 확인한 뒤 다시 시도하세요.';
     }
    } finally { if (!cancelled) loading = false; }
   }
@@ -562,6 +567,21 @@
   jump(number, ratio * (sheet(number)?.offsetHeight ?? 0));
  }
  function changeZoom(next: number) { return configureView({zoom:next, fit:false}); }
+ // Ctrl+wheel (and trackpad pinch, which arrives as ctrlKey wheel) zooms the PDF instead of the browser page.
+ // Svelte's `onwheel` is passive, so preventDefault needs a non-passive listener. Deltas are coalesced per frame.
+ function ctrlWheelZoom(node: HTMLElement) {
+  let delta = 0, frame = 0;
+  const flush = () => { frame = 0; const factor = Math.exp(-delta * 0.002); delta = 0; if (pdf) void changeZoom(Math.min(3, Math.max(0.5, actualZoom * factor))); };
+  const onWheel = (event: WheelEvent) => {
+   if (!event.ctrlKey) return;
+   event.preventDefault();
+   if (!pdf) return;
+   delta += event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+   frame ||= requestAnimationFrame(flush);
+  };
+  node.addEventListener('wheel', onWheel, { passive: false });
+  return { destroy() { node.removeEventListener('wheel', onWheel); if (frame) cancelAnimationFrame(frame); } };
+ }
  let foundBodyPage = $state.raw<{ source: NonNullable<typeof evidence>; page: number; fingerprint: string } | null>(null);
  let bodyLookup = $state<'checking' | 'missing' | 'too_long'>('checking');
  const verifiedBytes = new WeakMap<PDFDocumentProxy,Promise<string>>();
@@ -621,8 +641,9 @@
   void find().catch(() => { if (!cancelled) bodyLookup = 'missing'; });
   return () => { cancelled = true; };
  });
- let marks = $state.raw<ReturnType<typeof quoteRects>>([]);
+ let marks = $state.raw<QuoteMatch['rects']>([]);
  let evidenceState = $state<'checking' | 'found' | 'missing' | 'different'>('checking');
+ let evidenceCoverage = $state(1);
  let evidenceJump = 0;
  function highlightIfReady(number: number) {
   const anchor = activeEvidence;
@@ -630,7 +651,8 @@
   const target = sheet(number), layer = target?.querySelector<HTMLElement>('.textLayer[data-ready]');
   if (anchor.kind === 'page' && !anchor.quote) { evidenceState = 'missing'; return; }
   if (!target || !layer) return;
-  marks = quoteRects(layer, target, anchor.quote, anchor.kind === 'page');
+  const found = locateQuote(layer, target, anchor.quote);
+  marks = found.rects; evidenceCoverage = found.coverage;
   evidenceState = marks.length ? 'found' : 'missing';
   if (marks.length && evidenceJump) { evidenceJump = 0; jump(number, Math.max(0, marks[0].y * target.offsetHeight - 30)); }
  }
@@ -688,17 +710,19 @@
  onkeyup={(event) => { if (enabled && (event.key === 'Shift' || (event.shiftKey && event.key.startsWith('Arrow')))) commitDraftSelection(); }}
  onkeydown={(event) => { shortcut(event); if (enabled && citation && event.key === 'Escape') { const trigger = citationTrigger; closeCitation(); trigger?.focus({preventScroll:true}); } }} />
 
-<aside class="paper-reader" bind:this={readerRoot} aria-label="논문 PDF 리더">
+<aside class="paper-reader" bind:this={readerRoot} use:ctrlWheelZoom aria-label="논문 PDF 리더">
+ {#if !bare}
  <header class="reader-bar">
-  <div class="reader-title" title={`${displayTitle} · arXiv ${arxivId}`}>
+  <div class="reader-title" title={uploaded ? displayTitle : `${displayTitle} · arXiv ${arxivId}`}>
    <strong>{displayTitle}</strong>
    {#if onclose}<button class="icon tab-close" type="button" title="리더 닫기" aria-label="리더 닫기" onclick={onclose}>×</button>{/if}
   </div>
   <div class="reader-header-actions">
-   <span class="reader-id">arXiv {arxivId}</span>
+   <span class="reader-id">{uploaded ? '올린 PDF' : `arXiv ${arxivId}`}</span>
    {#if sourceUrl}<a class="icon" href={sourceUrl} target="_blank" rel="noopener noreferrer" aria-label="공식 원문 열기" title="공식 원문 열기">↗</a>{/if}
   </div>
  </header>
+ {/if}
  <nav class="reader-controls" aria-label="PDF 쪽과 배율">
   <div class="control-group">
    <button class="icon" type="button" aria-label="이전 쪽" disabled={!pdf || page <= 1} onclick={() => changePage(page - 1)}>‹</button>
@@ -714,6 +738,9 @@
    <button type="button" aria-pressed={!two} onclick={() => configureView({layout:'one'})}><span class="layout-glyph" aria-hidden="true">▯</span>한 쪽</button>
    <button type="button" aria-pressed={two} disabled={!twoAvailable} title={twoAvailable ? '두 쪽씩 나란히 보기' : '리더를 넓히면 쓸 수 있어요'} onclick={() => configureView({layout:'two'})}><span class="layout-glyph" aria-hidden="true">▯▯</span>두 쪽</button>
   </div>
+  {#if uploaded}
+   <span class="upload-note" role="note" title="필기·인용 연결은 arXiv 논문에서만 쓸 수 있어요">올린 PDF · 읽기 전용</span>
+  {:else}
   <div class="control-group annotation-tools" role="group" aria-label="필기 도구">
    {#each [['select','선택','V','↖'],['highlight','형광펜','H','▮'],['pen','펜','P','✎'],['erase','지우개','E','⌫'],['note','메모','N','▢']] as [id, label, key, glyph] (id)}
     <button type="button" disabled={!pdf} aria-pressed={tool === id} title={`${label} (${key})`} aria-label={label} onclick={() => { tool = id as Tool; highlightMenu = null; }}><span aria-hidden="true">{glyph}</span></button>
@@ -730,7 +757,12 @@
    <button type="button" aria-label="다시 실행" title="다시 실행 (⇧⌘Z)" disabled={!future.length} onclick={redo}>↷</button>
    <button type="button" class="list-button" aria-expanded={notesOpen} onclick={toggleNotes}>목록 {versionNotes.length || ''}</button>
   </div>
+  {/if}
   <div class="reader-actions">
+   {#if bare}
+    <span class="reader-id">{uploaded ? '올린 PDF' : `arXiv ${arxivId}`}</span>
+    {#if sourceUrl}<a class="icon" href={sourceUrl} target="_blank" rel="noopener noreferrer" aria-label="공식 원문 열기" title="공식 원문 열기">↗</a>{/if}
+   {/if}
    {#if evidence}
     <div class="evidence-nav" class:selection-evidence={evidence.kind === 'selection'} title={evidenceState === 'different' ? 'PDF 버전이 달라 위치를 표시할 수 없어요' : evidenceState === 'missing' ? '정확한 문장을 찾지 못해 쪽만 표시했어요' : ''}>
      <span class="evidence-label" role="status">{evidence.kind === 'page' && !activeEvidence ? (pageMismatch ? '인용한 PDF 버전과 달라요' : '인용한 PDF 버전 확인 중…') : evidence.kind === 'body' && !activeEvidence ? (bodyLookup === 'too_long' ? 'PDF 검색 범위 초과' : bodyLookup === 'missing' ? 'PDF에서 정확한 위치를 못 찾았어요' : 'PDF에서 원문 찾는 중…') : evidenceState === 'found' ? `${evidence.kind === 'selection' ? '선택' : '근거'} · PDF ${activeEvidence?.page}쪽` : evidenceState === 'missing' ? `PDF ${activeEvidence?.page}쪽${evidence.kind === 'page' && !evidence.quote ? ' · 페이지 참조' : ' · 위치 미확인'}` : evidenceState === 'different' ? '버전 다름' : '근거 확인 중…'}</span>
@@ -741,6 +773,12 @@
    {#if sourceUrl}<button class="icon" type="button" aria-label="논문 정보" title="논문 정보" aria-expanded={infoOpen} onclick={openInfo}>ⓘ</button>{/if}
   </div>
  </nav>
+ {#if activeEvidence?.quote && evidenceState === 'found' && evidenceCoverage < 1}
+  <details class="evidence-excerpt">
+   <summary>PDF {activeEvidence.page}쪽 원문 발췌 · 찾은 문장만 표시했어요 ({Math.round(evidenceCoverage * 100)}%)</summary>
+   <blockquote>{activeEvidence.quote}</blockquote>
+  </details>
+ {/if}
  {#if activeEvidence?.kind === 'page' && evidenceState === 'missing' && activeEvidence.quote}
   <details class="evidence-excerpt" open>
    <summary>PDF {activeEvidence.page}쪽 원문 발췌 · 줄 위치를 맞추지 못했어요</summary>
@@ -951,6 +989,7 @@
  .page-number { white-space:nowrap; }
  .page-number input { width:34px; height:26px; font:inherit; border:1px solid #dcdce0; border-radius:6px; text-align:center; padding:0; color:inherit; background:#fff; appearance:textfield; }
  .page-number input::-webkit-inner-spin-button { appearance:none; }
+ .upload-note { font-size:12px; font-weight:600; color:#55555a; padding:0 8px; white-space:nowrap; }
  .zoom { position:relative; padding-inline:5px 4px; }
  .zoom::before { content:''; position:absolute; inset:5px auto 5px 0; border-left:1px solid #e6e6e8; }
  a { color:#1f48a3; font-size:12px; text-decoration:none; }
