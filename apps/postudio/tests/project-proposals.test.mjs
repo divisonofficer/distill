@@ -24,7 +24,7 @@ test('proposal receipts are read, validated again and removed from the visible a
 test('applying a proposal changes only what it names, creating a project or claim when asked', async () => {
  const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
  try {
-  const { applyProposal } = await vite.ssrLoadModule('/src/lib/project-proposals.ts');
+  const { applyProposal, readProposal } = await vite.ssrLoadModule('/src/lib/project-proposals.ts');
   const calls = [];
   const project = { id: P, name: '촉각', claims: [{ id: 'c'.repeat(32), title: '기존 주장', order: 0 }], evidence: [{ id: 'e'.repeat(32) }, { id: 'f'.repeat(32) }] };
   const api = {
@@ -45,6 +45,17 @@ test('applying a proposal changes only what it names, creating a project or clai
   calls.splice(0);
   await applyProposal({ op: 'add_evidence', newProject: { name: '새 연구', question: '질문?' }, claim: '새 주장', papers: [{ arxivId: '2610.21090', title: 'T' }] }, ctx);
   assert.deepEqual(calls.splice(0).map((c) => c[0]), ['create', 'patch', 'claim', 'add']);
+  const made = [];
+  const tickets = { create: async (project, input) => { made.push(['create', input]); return { id: 'T-7', title: input.title }; }, patch: async (project, id, patch) => { made.push(['patch', id, patch]); return { id, title: 'x' }; }, move: async (project, id, input) => { made.push(['move', id, input.status]); return { id }; } };
+  const ticket = await applyProposal({ op: 'create_ticket', project: P, title: '프로젝트 제안 완성', kind: 'write', due: '2026-12-24', body: '긴 설명', claim: '기존 주장', checklist: ['a', 'b'], evidence: ['e'.repeat(32), 'a'.repeat(32)] }, { ...ctx, tickets });
+  assert.match(ticket.summary, /T-7 “프로젝트 제안 완성” 티켓을 만들었어요/);
+  assert.equal(ticket.ticketId, 'T-7');
+  assert.deepEqual(made[0][1].evidenceIds, ['e'.repeat(32)], 'only evidence that exists in the project is linked');
+  assert.equal(made[0][1].claimId, 'c'.repeat(32));
+  assert.deepEqual(made[1], ['patch', 'T-7', { checklist: [{ text: 'a', done: false }, { text: 'b', done: false }] }]);
+  assert.equal(readProposal({ op: 'update_ticket', project: P, ticket: 'T-5' }), null, 'an update needs a change');
+  assert.equal(readProposal({ op: 'move_ticket', project: P, ticket: 'T-5', status: 'archived' }), null);
+  assert.equal(readProposal({ op: 'create_ticket', project: P, title: 'x', due: '2026-12-24' }).due, '2026-12-24');
   const moved = await applyProposal({ op: 'move_evidence', project: P, evidence: ['e'.repeat(32)], claim: null }, ctx);
   assert.deepEqual(calls.splice(0), [['move', 'e', null]]);
   assert.match(moved.summary, /미분류/);

@@ -10,7 +10,9 @@ const RECEIPT: &str = "[[POSTUDIO_PROJECT_PROPOSAL_V1 ";
 const MAX_PROPOSALS: usize = 8;
 const MAX_PAPERS: usize = 12;
 const MAX_IDS: usize = 50;
-const MAX_LINE: usize = 8 * 1024;
+// A ticket may carry a long description; 6000 characters of Korean text is up to ~18 KB.
+const MAX_LINE: usize = 32 * 1024;
+const MAX_TICKET_BODY: usize = 6000;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +57,43 @@ enum Action {
     RemoveEvidence {
         project: String,
         evidence: Vec<String>,
+    },
+    /// A new ticket (title, and optionally a long description, checklist and linked evidence).
+    CreateTicket {
+        project: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        due: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claim: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checklist: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<Vec<String>>,
+    },
+    /// Changes text fields of one ticket; an empty `due` clears the date.
+    UpdateTicket {
+        project: String,
+        ticket: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        due: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+    },
+    MoveTicket {
+        project: String,
+        ticket: String,
+        status: String,
     },
 }
 
@@ -104,7 +143,43 @@ fn valid(action: &Action) -> bool {
             hex32(project) && ids_ok(evidence) && claim.as_deref().is_none_or(|c| text_ok(c, 200))
         }
         Action::RemoveEvidence { project, evidence } => hex32(project) && ids_ok(evidence),
+        Action::CreateTicket { project, title, kind, status, due, claim, body, checklist, evidence } => {
+            hex32(project)
+                && text_ok(title, 200)
+                && kind.as_deref().is_none_or(kind_ok)
+                && status.as_deref().is_none_or(status_ok)
+                && due.as_deref().is_none_or(|d| date_shape(d))
+                && claim.as_deref().is_none_or(|c| text_ok(c, 200))
+                && body.as_deref().is_none_or(|b| text_ok(b, MAX_TICKET_BODY))
+                && checklist.as_ref().is_none_or(|items| items.len() <= 20 && items.iter().all(|i| text_ok(i, 200)))
+                && evidence.as_ref().is_none_or(|ids| ids.len() <= 20 && ids.iter().all(|id| hex32(id)))
+        }
+        Action::UpdateTicket { project, ticket, title, kind, due, body } => {
+            hex32(project)
+                && ticket_ref_ok(ticket)
+                && (title.is_some() || kind.is_some() || due.is_some() || body.is_some())
+                && title.as_deref().is_none_or(|t| text_ok(t, 200))
+                && kind.as_deref().is_none_or(kind_ok)
+                && due.as_deref().is_none_or(|d| d.is_empty() || date_shape(d))
+                && body.as_deref().is_none_or(|b| text_ok(b, MAX_TICKET_BODY))
+        }
+        Action::MoveTicket { project, ticket, status } => hex32(project) && ticket_ref_ok(ticket) && status_ok(status),
     }
+}
+fn kind_ok(kind: &str) -> bool {
+    matches!(kind, "read" | "experiment" | "analysis" | "write")
+}
+fn status_ok(status: &str) -> bool {
+    matches!(status, "todo" | "doing" | "review" | "done")
+}
+/// `T-12`; the browser and the server check that the ticket exists.
+fn ticket_ref_ok(value: &str) -> bool {
+    value.strip_prefix("T-").is_some_and(|n| !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0'))
+}
+/// `YYYY-MM-DD` shape only; the project API checks that it is a real day.
+fn date_shape(value: &str) -> bool {
+    let b = value.as_bytes();
+    b.len() == 10 && b[4] == b'-' && b[7] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 fn ids_ok(ids: &[String]) -> bool {
     (1..=MAX_IDS).contains(&ids.len()) && ids.iter().all(|id| hex32(id))
@@ -233,5 +308,28 @@ mod tests {
         assert!(context_valid("projects"));
         assert!(!context_valid(""));
         assert!(!context_valid(&"x".repeat(25 * 1024)));
+    }
+
+    #[test]
+    fn ticket_proposals_are_validated_and_long_descriptions_fit() {
+        let body = "아이디어 ".repeat(1000);
+        let create = format!(r#"{{"op":"create_ticket","project":"{P}","title":"프로젝트 제안 완성","kind":"write","due":"2026-12-24","body":{},"checklist":["a","b"],"evidence":["{P}"]}}"#, serde_json::to_string(&body).unwrap());
+        let update = format!(r#"{{"op":"update_ticket","project":"{P}","ticket":"T-5","due":""}}"#);
+        let moved = format!(r#"{{"op":"move_ticket","project":"{P}","ticket":"T-5","status":"doing"}}"#);
+        let out = validate(&format!("{}\n{}\n{}", line(&create), line(&update), line(&moved)), true);
+        assert_eq!(out.matches(RECEIPT).count(), 3, "{out}");
+        for bad in [
+            format!(r#"{{"op":"create_ticket","project":"{P}","title":"x","kind":"bogus"}}"#),
+            format!(r#"{{"op":"create_ticket","project":"{P}","title":"x","due":"22/12/2026"}}"#),
+            format!(r#"{{"op":"create_ticket","project":"{P}","title":""}}"#),
+            format!(r#"{{"op":"create_ticket","project":"{P}","title":"x","body":"{}"}}"#, "가".repeat(MAX_TICKET_BODY + 1)),
+            format!(r#"{{"op":"update_ticket","project":"{P}","ticket":"T-5"}}"#),
+            format!(r#"{{"op":"update_ticket","project":"{P}","ticket":"5","title":"x"}}"#),
+            format!(r#"{{"op":"move_ticket","project":"{P}","ticket":"T-5","status":"archived"}}"#),
+            format!(r#"{{"op":"delete_ticket","project":"{P}","ticket":"T-5"}}"#),
+        ] {
+            let out = validate(&format!("답\n{}", line(&bad)), true);
+            assert!(!out.contains(RECEIPT), "{bad}");
+        }
     }
 }

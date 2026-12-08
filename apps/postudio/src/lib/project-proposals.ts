@@ -2,6 +2,7 @@
 // proposal lines into receipts, the answer shows them as approval cards, and only the owner's click
 // runs `applyProposal` against the owner-guarded project API.
 import type { Claim, EvidenceInput, Evidence, Project, ProjectSummary } from './projects';
+import { KINDS, STATUSES, STATUS_LABEL, ticketsApi, type TicketKind, type TicketStatus } from './project-tickets';
 
 /** Quotes and pages are evidence items (건); a bare paper is a paper (편). */
 export function proposalUnit(papers: { page?: number; quote?: string }[]): { noun: string; counter: string } {
@@ -11,7 +12,11 @@ export type ProposalPaper = { arxivId: string; title?: string; page?: number; qu
 export type Proposal =
 	| { op: 'add_evidence'; project?: string; newProject?: { name: string; question?: string }; claim?: string; papers: ProposalPaper[] }
 	| { op: 'move_evidence'; project: string; evidence: string[]; claim?: string | null }
-	| { op: 'remove_evidence'; project: string; evidence: string[] };
+	| { op: 'remove_evidence'; project: string; evidence: string[] }
+	| { op: 'create_ticket'; project: string; title: string; kind?: TicketKind; status?: TicketStatus; due?: string; claim?: string; body?: string; checklist?: string[]; evidence?: string[] }
+	| { op: 'update_ticket'; project: string; ticket: string; title?: string; kind?: TicketKind; due?: string; body?: string }
+	| { op: 'move_ticket'; project: string; ticket: string; status: TicketStatus };
+export const isTicketOp = (proposal: Proposal): proposal is Extract<Proposal, { op: 'create_ticket' | 'update_ticket' | 'move_ticket' }> => proposal.op.endsWith('_ticket');
 
 const RECEIPT = '[[POSTUDIO_PROJECT_PROPOSAL_V1 ';
 const hex32 = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
@@ -40,6 +45,26 @@ export function readProposal(value: unknown): Proposal | null {
 			}))
 		};
 	}
+	const ticketRef = (value: unknown): value is string => typeof value === 'string' && /^T-[1-9]\d{0,8}$/.test(value);
+	const day = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+	const oneOf = <T extends string>(list: readonly T[], value: unknown): value is T => typeof value === 'string' && (list as readonly string[]).includes(value);
+	if (p.op === 'create_ticket' && hex32(p.project) && text(p.title, 200)) {
+		return {
+			op: 'create_ticket', project: p.project, title: String(p.title).trim(),
+			...(oneOf(KINDS, p.kind) ? { kind: p.kind } : {}), ...(oneOf(STATUSES, p.status) ? { status: p.status } : {}), ...(day(p.due) ? { due: p.due } : {}),
+			...(text(p.claim, 200) ? { claim: String(p.claim).trim() } : {}), ...(text(p.body, 6000) ? { body: String(p.body).trim() } : {}),
+			...(Array.isArray(p.checklist) && p.checklist.length <= 20 && p.checklist.every((i: unknown) => text(i, 200)) && p.checklist.length ? { checklist: p.checklist.map((i: string) => i.trim()) } : {}),
+			...(Array.isArray(p.evidence) && p.evidence.length <= 20 && p.evidence.every(hex32) && p.evidence.length ? { evidence: p.evidence } : {})
+		};
+	}
+	if (p.op === 'update_ticket' && hex32(p.project) && ticketRef(p.ticket) && (p.title !== undefined || p.kind !== undefined || p.due !== undefined || p.body !== undefined)) {
+		return {
+			op: 'update_ticket', project: p.project, ticket: p.ticket,
+			...(text(p.title, 200) ? { title: String(p.title).trim() } : {}), ...(oneOf(KINDS, p.kind) ? { kind: p.kind } : {}),
+			...(p.due === '' || day(p.due) ? { due: p.due } : {}), ...(text(p.body, 6000) ? { body: String(p.body).trim() } : {})
+		};
+	}
+	if (p.op === 'move_ticket' && hex32(p.project) && ticketRef(p.ticket) && oneOf(STATUSES, p.status)) return { op: 'move_ticket', project: p.project, ticket: p.ticket, status: p.status };
 	if (p.op === 'move_evidence' && hex32(p.project) && ids(p.evidence)) return { op: 'move_evidence', project: p.project, evidence: p.evidence, claim: text(p.claim, 200) ? String(p.claim).trim() : null };
 	if (p.op === 'remove_evidence' && hex32(p.project) && ids(p.evidence)) return { op: 'remove_evidence', project: p.project, evidence: p.evidence };
 	return null;
@@ -71,8 +96,8 @@ export interface ProposalApi {
 	patchEvidence(id: string, evidenceId: string, patch: { claimId?: string | null }): Promise<Evidence>;
 	removeEvidence(id: string, evidenceId: string): Promise<void>;
 }
-export type ApplyContext = { api: ProposalApi; fetchTitle: (arxivId: string) => Promise<string | null>; chatId?: string; messageId?: string };
-export type ApplyResult = { projectId: string; summary: string };
+export type ApplyContext = { tickets?: Pick<typeof ticketsApi, 'create' | 'patch' | 'move'>; api: ProposalApi; fetchTitle: (arxivId: string) => Promise<string | null>; chatId?: string; messageId?: string };
+export type ApplyResult = { projectId: string; summary: string; ticketId?: string };
 
 async function claimId(api: ProposalApi, project: Project, title: string | null | undefined): Promise<string | null> {
 	if (!title) return null;
@@ -106,6 +131,7 @@ export async function applyProposal(proposal: Proposal, ctx: ApplyContext): Prom
 		}
 		return { projectId: project.id, summary: `“${project.name}”에 ${unit.noun} ${added}${unit.counter}을 담았어요${existing ? ` · ${existing}${unit.counter}은 이미 있었어요` : ''}` };
 	}
+	if (isTicketOp(proposal)) return applyTicketProposal(proposal, ctx);
 	const project = await api.get(proposal.project);
 	const known = new Set(project.evidence.map((e) => e.id));
 	const missing = proposal.evidence.filter((id) => !known.has(id));
@@ -117,4 +143,29 @@ export async function applyProposal(proposal: Proposal, ctx: ApplyContext): Prom
 	}
 	for (const id of proposal.evidence) await api.removeEvidence(project.id, id);
 	return { projectId: project.id, summary: `근거 ${proposal.evidence.length}개를 지웠어요` };
+}
+
+async function applyTicketProposal(proposal: Extract<Proposal, { op: 'create_ticket' | 'update_ticket' | 'move_ticket' }>, ctx: ApplyContext): Promise<ApplyResult> {
+	const tickets = ctx.tickets ?? ticketsApi;
+	if (proposal.op === 'move_ticket') {
+		const moved = await tickets.move(proposal.project, proposal.ticket, { status: proposal.status });
+		return { projectId: proposal.project, ticketId: moved.id, summary: `${moved.id}을(를) ${STATUS_LABEL[proposal.status]}(으)로 옮겼어요` };
+	}
+	if (proposal.op === 'update_ticket') {
+		const saved = await tickets.patch(proposal.project, proposal.ticket, {
+			...(proposal.title ? { title: proposal.title } : {}), ...(proposal.kind ? { kind: proposal.kind } : {}), ...(proposal.body !== undefined ? { body: proposal.body } : {}),
+			...(proposal.due !== undefined ? { due: proposal.due === '' ? null : proposal.due } : {})
+		});
+		return { projectId: proposal.project, ticketId: saved.id, summary: `${saved.id} “${saved.title}”을(를) 고쳤어요` };
+	}
+	const project = await ctx.api.get(proposal.project);
+	const claim = await claimId(ctx.api, project, proposal.claim);
+	const known = new Set(project.evidence.map((e) => e.id));
+	const evidenceIds = (proposal.evidence ?? []).filter((id) => known.has(id));
+	const made = await tickets.create(proposal.project, {
+		title: proposal.title, ...(proposal.kind ? { kind: proposal.kind } : {}), ...(proposal.status ? { status: proposal.status } : {}), ...(proposal.due ? { due: proposal.due } : {}),
+		...(claim ? { claimId: claim } : {}), ...(proposal.body ? { body: proposal.body } : {}), ...(evidenceIds.length ? { evidenceIds } : {})
+	});
+	if (proposal.checklist?.length) await tickets.patch(proposal.project, made.id, { checklist: proposal.checklist.map((text) => ({ text, done: false })) });
+	return { projectId: proposal.project, ticketId: made.id, summary: `${made.id} “${made.title}” 티켓을 만들었어요` };
 }
