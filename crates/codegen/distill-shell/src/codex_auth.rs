@@ -1538,7 +1538,7 @@ pub(crate) fn image_api_key_provider(
 /// not offered gpt-6.1-sol, which 0.162.1 is. Raise it with the Codex CLI.
 pub const CODEX_CLIENT_VERSION_ENV: &str = "DISTILL_CODEX_CLIENT_VERSION";
 pub const LEGACY_CODEX_CLIENT_VERSION_ENV: &str = "REMOTE_CODE_CODEX_CLIENT_VERSION";
-pub const DEFAULT_CODEX_CLIENT_VERSION: &str = "0.162.1";
+pub const DEFAULT_CODEX_CLIENT_VERSION: &str = "0.174.0";
 static INSTALLED_CODEX_VERSION: OnceLock<Option<String>> = OnceLock::new();
 
 fn installed_codex_version() -> Option<String> {
@@ -1568,12 +1568,31 @@ pub fn codex_client_version() -> String {
                 .ok()
                 .filter(|value| !value.trim().is_empty())
         })
-        .or_else(|| {
-            INSTALLED_CODEX_VERSION
+        .unwrap_or_else(|| {
+            let installed = INSTALLED_CODEX_VERSION
                 .get_or_init(installed_codex_version)
-                .clone()
+                .clone();
+            newer_codex_client_version(installed, DEFAULT_CODEX_CLIENT_VERSION)
         })
-        .unwrap_or_else(|| DEFAULT_CODEX_CLIENT_VERSION.to_owned())
+}
+
+/// An installed `codex` that is older than the built-in default must not pin the
+/// catalog request below it: the backend hides models whose minimum client
+/// version is newer than the one sent, so a stale CLI would list only old models.
+fn newer_codex_client_version(installed: Option<String>, default: &str) -> String {
+    let parse = |value: &str| semver::Version::parse(value.trim()).ok();
+    match installed {
+        Some(installed) => match (parse(&installed), parse(default)) {
+            (Some(installed_version), Some(default_version))
+                if installed_version < default_version =>
+            {
+                default.to_owned()
+            }
+            (None, _) => default.to_owned(),
+            _ => installed,
+        },
+        None => default.to_owned(),
+    }
 }
 
 /// Whether a base URL points at the Codex backend.
@@ -1675,6 +1694,14 @@ mod tests {
             Some("0.156.0")
         );
         assert_eq!(parse_codex_cli_version("unexpected output"), None);
+    }
+
+    #[test]
+    fn stale_installed_codex_does_not_lower_the_client_version() {
+        assert_eq!(newer_codex_client_version(Some("0.150.1".into()), "0.174.0"), "0.174.0");
+        assert_eq!(newer_codex_client_version(Some("0.180.0".into()), "0.174.0"), "0.180.0");
+        assert_eq!(newer_codex_client_version(Some("garbage".into()), "0.174.0"), "0.174.0");
+        assert_eq!(newer_codex_client_version(None, "0.174.0"), "0.174.0");
     }
 
     #[test]
