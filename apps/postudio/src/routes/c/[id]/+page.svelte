@@ -64,6 +64,8 @@ import type { TextFileIn } from '$lib/types';
 import HistorySkeleton from '$lib/components/HistorySkeleton.svelte';
 import Markdown from '$lib/components/Markdown.svelte';
 import StreamingMarkdown from '$lib/components/StreamingMarkdown.svelte';
+import ProjectProposals from '$lib/components/projects/ProjectProposals.svelte';
+import { splitProjectProposals } from '$lib/project-proposals';
 import ChatToolActivity from '$lib/components/ChatToolActivity.svelte';
 import { splitChatActivity, splitLiveChatProgress } from '$lib/chat-activity';
 import ChatPaperReference from '$lib/components/library/reader/ChatPaperReference.svelte';
@@ -1061,7 +1063,8 @@ ui.drawerOpen = true;
 {@const selectedChildIndex = children.findIndex((child) => child.messageId === ancestry[index + 1]?.messageId)}
 {@const operation = $chatOperationStore[chatOperationKey(activeChatId, message.messageId)]}
 {@const hasAssistant = children.some((child) => child.role === 'assistant')}
-{@const activity = message.role === 'assistant' ? splitChatActivity(message.text) : null}
+{@const projectSplit = message.role === 'assistant' ? splitProjectProposals(message.text) : { text: message.text, proposals: [] }}
+{@const activity = message.role === 'assistant' ? splitChatActivity(projectSplit.text) : null}
 {@const pageEvidence = activity ? splitPageEvidence(activity.text) : null}
 {@const bodyEvidence = pageEvidence ? splitBodyEvidence(pageEvidence.body) : null}
 {@const evidenceBody = bodyEvidence ? splitPaperEvidence(bodyEvidence.body) : null}
@@ -1094,7 +1097,8 @@ ui.drawerOpen = true;
 {#if activity?.calls.length}<ChatToolActivity calls={activity.calls} sources={activity.sources} onopenpaper={openChatPaper} />{/if}
 <div id={evidence || quotes.length || pageEvidence?.pages.length ? `paper-evidence-answer-${message.messageId}` : undefined} class={message.role === 'user' ? "ml-auto w-fit max-w-[80%] rounded-[20px] bg-[#f0f0f2] px-[18px] py-[11px] text-[15.5px] leading-[1.65] text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "break-words text-[15.5px] leading-[1.75]"}>
 {#if passage || quotes.length}<PaperReferenceScope {passage} cited={!!evidence} {quotes} active={$readerEvidence?.messageId === message.messageId} onshow={() => {if (passage) showPaperEvidence(passage, message.messageId, evidence ? 'evidence' : 'selection');}} onshowquote={(quote, number) => showBodyEvidence(quote,message.messageId,number)} onhide={() => readerEvidence.set(null)} />{/if}
-<Markdown text={evidence && bodyEvidence ? withInlinePaperEvidence(bodyEvidence.body) : (evidenceBody?.body ?? message.text)} lineHeight="inherit" citations={activity?.sources} oncitation={(number) => jumpToCitation(message.messageId, number)} pageCitations={pageEvidence?.pages} onpagecitation={(number) => {const item = pageEvidence?.pages[number-1]; if (item) showPageEvidence(item,message.messageId,number);}} evidencePage={evidence?.page} onevidence={evidence ? () => showPaperEvidence(evidence, message.messageId) : undefined}  pageLinks={message.role !== 'user' && !!$chatReader.paper} onpagejump={jumpChatPaperPage} />
+<Markdown text={evidence && bodyEvidence ? withInlinePaperEvidence(bodyEvidence.body) : (evidenceBody?.body ?? projectSplit.text)} lineHeight="inherit" citations={activity?.sources} oncitation={(number) => jumpToCitation(message.messageId, number)} pageCitations={pageEvidence?.pages} onpagecitation={(number) => {const item = pageEvidence?.pages[number-1]; if (item) showPageEvidence(item,message.messageId,number);}} evidencePage={evidence?.page} onevidence={evidence ? () => showPaperEvidence(evidence, message.messageId) : undefined}  pageLinks={message.role !== 'user' && !!$chatReader.paper} onpagejump={jumpChatPaperPage} />
+{#if projectSplit.proposals.length}<ProjectProposals proposals={projectSplit.proposals} chatId={activeChatId} messageId={message.messageId} />{/if}
 </div>
 {#if activity?.sources.length}<ChatToolActivity calls={activity.calls} sources={activity.sources} showSources onopenpaper={openChatPaper} sourceScope={message.messageId} highlighted={highlightedCitation?.messageId === message.messageId ? highlightedCitation.number : 0} />{/if}
 {/if}
@@ -1131,7 +1135,7 @@ ui.drawerOpen = true;
 <button type="button" aria-label="수정" id={`chat-edit-${message.messageId}`} disabled={saving || Boolean(message.parentId && !history.messages.some((parent) => parent.messageId === message.parentId))} title={message.parentId && !history.messages.some((parent) => parent.messageId === message.parentId) ? '이전 부모 메시지를 불러온 뒤 수정할 수 있습니다.' : undefined} class="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-sky-700 disabled:opacity-40 dark:hover:bg-neutral-800" onclick={() => editMessage(message)}><Icon name="edit" class="size-3.5" /><span>수정</span></button>
 {#if message.parentId && !history.messages.some((parent) => parent.messageId === message.parentId)}<span class="self-center text-xs text-amber-800 dark:text-amber-200">수정하려면 이전 부모 메시지를 불러오세요.</span>{/if}
 {:else}
-<button type="button" class="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 hover:bg-neutral-100 dark:hover:bg-neutral-800" onclick={() => copyAnswer(activity?.text ?? message.text)}><Icon name="copy" class="size-3.5" />복사</button>
+<button type="button" class="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 hover:bg-neutral-100 dark:hover:bg-neutral-800" onclick={() => copyAnswer(activity?.text ?? projectSplit.text)}><Icon name="copy" class="size-3.5" />복사</button>
 <button type="button" disabled={readOnlyConnection || saving || !completionConfigured || !chatAccount || !history.messages.some((item) => item.messageId === message.parentId && item.role === 'user')} class="min-h-9 rounded-lg px-2 hover:bg-neutral-100 disabled:opacity-40 dark:hover:bg-neutral-800" title="같은 질문을 새 분기에서 다시 생성" onclick={() => regenerateAnswer(message)}>다시 생성</button>
 {/if}
 <button type="button" aria-label="여기서 포크하기" disabled={saving} class="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-sky-700 disabled:opacity-40 dark:hover:bg-neutral-800" onclick={() => forkFromMessage(message)}><Icon name="fork" class="size-3.5" /><span>여기서 포크하기</span></button>
