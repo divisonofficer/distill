@@ -6,21 +6,31 @@ export type EvidenceOrigin = 'reader' | 'chat' | 'library';
 export interface PaperRef { libraryPaperId?: string; arxivId?: string; uploadPaperId?: string; doi?: string; title: string }
 export interface Evidence {
 	id: string; paper: PaperRef; page?: number; quote?: string; pdfFingerprint?: string; pdfSha256?: string; note?: string;
-	origin: EvidenceOrigin; chatId?: string; messageId?: string; addedAtUnixMs: number;
+	origin: EvidenceOrigin; chatId?: string; messageId?: string; claimId?: string; addedAtUnixMs: number;
 }
-export interface Project { id: string; name: string; createdAtUnixMs: number; updatedAtUnixMs: number; evidence: Evidence[] }
-export interface ProjectSummary { id: string; name: string; evidenceCount: number; updatedAtUnixMs: number }
+export interface Claim { id: string; title: string; order: number }
+export type ProjectStatus = 'active' | 'archived';
+export interface Project {
+	id: string; name: string; createdAtUnixMs: number; updatedAtUnixMs: number; lastUsedAtUnixMs: number;
+	question: string; status: ProjectStatus; claims: Claim[]; evidence: Evidence[];
+}
+export interface ProjectSummary {
+	id: string; name: string; question: string; status: ProjectStatus; evidenceCount: number; claimCount: number;
+	updatedAtUnixMs: number; lastUsedAtUnixMs: number;
+}
+export interface PaperProject { projectId: string; name: string; evidenceCount: number }
 export type EvidenceInput = {
 	paper: { arxivId?: string; uploadPaperId?: string; doi?: string; title: string };
 	page?: number; quote?: string; pdfFingerprint?: string; pdfSha256?: string; note?: string;
-	origin: EvidenceOrigin; chatId?: string; messageId?: string;
+	origin: EvidenceOrigin; chatId?: string; messageId?: string; claimId?: string;
 };
 
 const messages: Record<string, string> = {
 	invalid_name: '프로젝트 이름은 1–120자로 써 주세요.', project_limit: '프로젝트는 200개까지 만들 수 있어요.',
 	project_not_found: '프로젝트를 찾을 수 없어요.', evidence_limit: '이 프로젝트의 근거가 한도(2000개)에 도달했어요.',
 	invalid_paper: '이 논문은 근거로 저장할 수 없어요 (식별자가 필요해요).', invalid_quote: '인용문이 너무 길거나 비어 있어요.',
-	invalid_note: '메모는 2000자까지예요.', projects_unavailable: '프로젝트 저장소를 쓸 수 없어요.'
+	invalid_note: '메모는 2000자까지예요.', invalid_claim: '주장은 1–200자로 써 주세요.', claim_limit: '주장은 50개까지 만들 수 있어요.',
+	claim_not_found: '주장을 찾을 수 없어요.', invalid_question: '연구 질문은 500자까지예요.', invalid_patch: '바꿀 내용이 없어요.', projects_unavailable: '프로젝트 저장소를 쓸 수 없어요.'
 };
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
 	const response = await fetch(path, init);
@@ -38,6 +48,11 @@ export const projectsApi = {
 	create: (name: string) => call<Project>('/api/projects', json('POST', { name })),
 	get: (id: string) => call<Project>(path(id), { cache: 'no-store' }),
 	rename: (id: string, name: string) => call<Project>(path(id), json('PUT', { name })),
+	patch: (id: string, patch: { name?: string; question?: string; status?: ProjectStatus }) => call<Project>(path(id), json('PUT', patch)),
+	addClaim: (id: string, title: string) => call<Claim>(`${path(id)}/claims`, json('POST', { title })),
+	renameClaim: (id: string, claimId: string, title: string) => call<Claim>(`${path(id)}/claims/${encodeURIComponent(claimId)}`, json('PUT', { title })),
+	removeClaim: (id: string, claimId: string) => call<void>(`${path(id)}/claims/${encodeURIComponent(claimId)}`, json('DELETE')),
+	byPaper: (query: { arxivId?: string; doi?: string; paperId?: string }) => call<PaperProject[]>(`/api/projects/by-paper?${new URLSearchParams(Object.entries(query).filter((entry): entry is [string, string] => !!entry[1]))}`, { cache: 'no-store' }),
 	remove: (id: string) => call<void>(path(id), json('DELETE')),
 	/** `created` is false when the same paper/page/quote was already in the project. */
 	addEvidence: async (id: string, input: EvidenceInput): Promise<{ evidence: Evidence; created: boolean }> => {
@@ -49,6 +64,8 @@ export const projectsApi = {
 		return { evidence: (await response.json()) as Evidence, created: response.status === 201 };
 	},
 	setNote: (id: string, evidenceId: string, note: string | null) => call<Evidence>(`${path(id)}/evidence/${encodeURIComponent(evidenceId)}`, json('PUT', { note })),
+	/** `claimId: null` makes the evidence unsorted; leaving a field out leaves it alone. */
+	patchEvidence: (id: string, evidenceId: string, patch: { note?: string | null; claimId?: string | null }) => call<Evidence>(`${path(id)}/evidence/${encodeURIComponent(evidenceId)}`, json('PUT', patch)),
 	removeEvidence: (id: string, evidenceId: string) => call<void>(`${path(id)}/evidence/${encodeURIComponent(evidenceId)}`, json('DELETE'))
 };
 
@@ -77,3 +94,11 @@ export function evidenceHref(projectId: string, e: Evidence): string | null {
 	if (e.paper.libraryPaperId) return `/library?paper=${encodeURIComponent(e.paper.libraryPaperId)}${place}`;
 	return null;
 }
+
+/** A short message with actions, shown by one toast in the root layout so it outlives the popover that raised it. */
+export interface ProjectToast { message: string; actions: { label: string; href?: string; run?: () => void | Promise<void> }[]; at: number }
+export const projectToast = writable<ProjectToast | null>(null);
+export const showProjectToast = (message: string, actions: ProjectToast['actions'] = []) => projectToast.set({ message, actions, at: Date.now() });
+
+/** Bumped after any change so open lists (the sidebar of the projects workspace) reload. */
+export const projectsRevision = writable(0);

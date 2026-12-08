@@ -1,5 +1,6 @@
 <script lang="ts">
 import { renderMarkdown } from '$lib/markdown';
+import { showChatPaperReference } from '$lib/library/chat-reader';
 import { markdownControls } from '$lib/markdown-controls';
 import 'katex/dist/katex.min.css';
 
@@ -12,6 +13,13 @@ function copyOnClick(node: HTMLElement) {
 		if (evidencePage && event.target.closest('button[data-paper-evidence="1"]')) onevidence?.();
 		const number = Number(event.target.closest<HTMLElement>('button[data-page-evidence]')?.dataset.pageEvidence);
 		if (Number.isInteger(number) && number > 0 && number <= pageCitations.length) onpagecitation?.(number);
+		// In the chat a paper link opens that paper in the side reader; elsewhere the link opens the library viewer.
+		const paper = event.target.closest<HTMLAnchorElement>('a[data-paper-arxiv]');
+		if (paper?.dataset.paperArxiv && window.location.pathname.startsWith('/c') && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+			event.preventDefault();
+			showChatPaperReference({ arxivId: paper.dataset.paperArxiv, title: paper.textContent?.trim() || `arXiv ${paper.dataset.paperArxiv}` });
+			return;
+		}
 		const jump = Number(event.target.closest<HTMLElement>('button[data-page-jump]')?.dataset.pageJump);
 		if (Number.isInteger(jump) && jump > 0) onpagejump?.(jump);
 	};
@@ -62,6 +70,8 @@ function copyOnClick(node: HTMLElement) {
 	.md :global(hr) { border: 0; border-top: 1px solid #ececef; margin: 26px 0; }
 	:global(.dark) .md :global(hr) { border-top-color: #3f3f46; }
 	.md :global(.chat-citation) { margin-inline: 3px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 5px; background: #e8eefc; color: #1f48a3; font: 700 11px/1 ui-monospace, monospace; vertical-align: .15em; }
+	.md :global(.paper-web) { margin-left:2px; font-size:.75em; color:#8a8a90; text-decoration:none; vertical-align:super; }
+	.md :global(.paper-web:hover) { color:#1f48a3; }
 	.md :global(.page-link) { padding:0; border:0; background:none; font:inherit; color:#1f48a3; text-decoration:underline dotted; text-underline-offset:3px; cursor:pointer; }
 	.md :global(.page-link:hover), .md :global(.page-link:focus-visible) { text-decoration-style:solid; }
 	.md :global(.paper-evidence-pending) { min-width:44px; justify-content:center; color:#b8975a; border-style:dashed; animation:pending-chip 1.2s ease-in-out infinite; }

@@ -19,3 +19,14 @@ test('page mentions in prose become jump buttons, and nothing else is touched', 
   assert.equal(typeof renderMarkdown, 'function');
  } finally { await vite.close(); }
 });
+
+test('arXiv links resolve to a paper id so they can open in the PDF viewer', async () => {
+ const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+ try {
+  const { arxivIdFromUrl } = await vite.ssrLoadModule('/src/lib/markdown.ts');
+  assert.equal(arxivIdFromUrl('https://arxiv.org/abs/2610.21090'), '2610.21090');
+  assert.equal(arxivIdFromUrl('https://arxiv.org/pdf/2607.09329v1.pdf'), '2607.09329v1');
+  assert.equal(arxivIdFromUrl('https://www.alphaxiv.org/abs/2607.09329'), '2607.09329');
+  for (const other of ['https://example.com/abs/2610.21090', 'http://arxiv.org/abs/2610.21090', 'https://arxiv.org/abs/hep-th/9901001', 'https://arxiv.org:8080/abs/2610.21090', 'not a url', 'https://user@arxiv.org/abs/2610.21090']) assert.equal(arxivIdFromUrl(other), undefined, other);
+ } finally { await vite.close(); }
+});

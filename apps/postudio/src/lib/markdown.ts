@@ -31,11 +31,24 @@ const options: MarkedExtension = {
 		code(token) { return renderCodeBlock(token); },
 		html({ text }) { return esc(text); },
 		link({ href, title, tokens }) {
-			return `<a href="${esc(href)}"${title ? ` title="${esc(title)}"` : ''} rel="noopener noreferrer">${this.parser.parseInline(tokens)}</a>`;
+			const inner = this.parser.parseInline(tokens);
+			// A paper link goes to the in-app PDF viewer first; the original web page stays one small click away.
+			const arxivId = arxivIdFromUrl(href);
+			if (arxivId) return `<a href="/library?arxiv=${encodeURIComponent(arxivId)}" data-paper-arxiv="${arxivId}" title="PDF 뷰어에서 열기"${title ? ` data-title="${esc(title)}"` : ''}>${inner}</a><a class="paper-web" href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="원문 웹페이지 열기" title="원문 웹페이지 ${esc(href)}">↗</a>`;
+			return `<a href="${esc(href)}"${title ? ` title="${esc(title)}"` : ''} rel="noopener noreferrer">${inner}</a>`;
 		}
 	}
 };
 const md = new Marked(options, markedCjkFriendly(), mathExtension());
+
+/** The arXiv ID in an arxiv.org / alphaxiv.org abstract, PDF or HTML link, else undefined. */
+export function arxivIdFromUrl(value: string): string | undefined {
+	try {
+		const url = new URL(value);
+		if (url.protocol !== 'https:' || url.username || url.password || url.port || !['arxiv.org', 'www.arxiv.org', 'alphaxiv.org', 'www.alphaxiv.org'].includes(url.hostname)) return;
+		return /^\/(?:abs|pdf|html)\/(\d{4}\.\d{4,5}(?:v[1-9]\d*)?)(?:\.pdf)?\/?$/.exec(url.pathname)?.[1];
+	} catch { return; }
+}
 
 export function citationUrlKey(value: string): string | undefined {
 	try {
