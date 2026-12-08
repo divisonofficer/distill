@@ -1,7 +1,8 @@
 <script lang="ts">
  import { pdfUrl, resolveReference, type ReferenceResolution } from '$lib/library/client';
  import type { PaperSelectionAnchor } from '../reader/reader-state';
- import { identifierSuggestions } from './selection-reference.js';
+ import { untrack } from 'svelte';
+ import { identifierSuggestions, manualIdentifierMessage, parseManualIdentifier } from './selection-reference.js';
  import { prepareReferenceSearchDraft, type ReferenceSearchDraft } from './reference-draft.js';
  import ChatDraftReview from './ChatDraftReview.svelte';
  let { anchor, linkedDoi, onopen, onopenarxiv, oncontinuechat }: { anchor: PaperSelectionAnchor; linkedDoi?: string; onopen?: (id: string) => void; onopenarxiv?: (paper: {arxivId: string; title: string}) => void; oncontinuechat?: (draft: ReferenceSearchDraft) => void } = $props();
@@ -31,8 +32,18 @@
    .finally(() => { if (!cancelled) identifying = false; });
   return () => { cancelled = true; };
  });
- const doi = $derived(linkedDoi || (!suggested.multiple ? suggested.doi : '') || identified?.doi || null);
- const explicitArxiv = $derived(!suggested.multiple ? suggested.arxivId || null : null);
+ // An identifier the owner pasted overrides anything guessed from the reference text.
+ let manualText = $state(''), manual = $state.raw<{ doi?: string; arxivId?: string } | null>(null), manualError = $state('');
+ function applyManual(event: SubmitEvent) {
+  event.preventDefault();
+  const parsed = parseManualIdentifier(manualText);
+  if (parsed.error) { manualError = manualIdentifierMessage[parsed.error]; return; }
+  manualError = ''; manual = parsed;
+ }
+ function clearManual() { manual = null; manualText = ''; manualError = ''; }
+ $effect(() => { void anchor; untrack(clearManual); });
+ const doi = $derived(manual ? (manual.doi ?? null) : (linkedDoi || (!suggested.multiple ? suggested.doi : '') || identified?.doi || null));
+ const explicitArxiv = $derived(manual ? (manual.arxivId ?? null) : (!suggested.multiple ? suggested.arxivId || null : null));
  // A DOI-only reference may have an arXiv copy (verified server-side) that the viewer can open.
  const arxivId = $derived(explicitArxiv ?? metadata?.arxivId ?? null);
  let saving = $state(false), savedPaperId = $state<string | null>(null), saveFailed = $state(false);
@@ -94,6 +105,15 @@
  {#if identified}<span class="provider" title="제목·저자·연도가 이 참고문헌 행과 일치">Crossref 참고문헌 일치</span>{/if}
  {#if metadataPending}<span>서지 정보 확인 중…</span>{:else if metadata && !identified}<span class="provider">{metadata.provider}</span>{:else if metadataFailed}<span>외부 서지 조회 불가</span>{/if}
 </div>
+ {#if manual}
+ <p class="manual-note">직접 입력한 {manual.doi ? `DOI ${manual.doi}` : `arXiv ${manual.arxivId}`}로 확인했어요. <button type="button" class="link" onclick={clearManual}>되돌리기</button></p>
+ {:else if !doi && !explicitArxiv && !checking && !identifying}
+ <form class="manual" onsubmit={applyManual}>
+  <label for="manual-id">직접 찾았다면 DOI나 링크를 붙여넣어요</label>
+  <div class="manual-row"><input id="manual-id" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="10.1109/… · https://doi.org/… · arXiv 링크" bind:value={manualText} /><button type="submit" disabled={!manualText.trim()}>확인</button></div>
+  {#if manualError}<p class="manual-error" role="alert">{manualError}</p>{/if}
+ </form>
+ {/if}
 <div class="actions">
  {#if arxivId}<button type="button" class="primary" onclick={openViewer} title={explicitArxiv ? undefined : 'OpenAlex에서 확인한 arXiv 사본'}>뷰어로 열기</button>{/if}
  {#if arxivId && pdfUrl(arxivId)}<a href={pdfUrl(arxivId)} target="_blank" rel="noopener noreferrer" title="이 앱을 거쳐 PDF를 브라우저 새 탭에서 열어요">PDF 새 탭 ↗</a>{/if}
@@ -110,6 +130,11 @@
 {/if}
 {#if draft}<ChatDraftReview {draft} oncancel={() => draft = null} />{/if}
 <style>
+ .manual { margin:8px 0 2px; } .manual label { display:block; font-size:12px; font-weight:600; color:#3a3a3e; margin-bottom:4px; }
+ .manual-row { display:flex; gap:6px; } .manual-row input { flex:1; min-width:0; height:30px; padding:0 8px; border:1px solid #dcdce0; border-radius:8px; font:12.5px/1 ui-monospace,monospace; }
+ .manual-row button { height:30px; padding:0 12px; border:1px solid #dcdce0; border-radius:8px; background:#fff; font-weight:600; }
+ .manual-row button:disabled { opacity:.45; } .manual-error { margin:4px 0 0; font-size:12px; color:#b3261e; }
+ .manual-note { margin:6px 0 0; font-size:12px; color:#3a3a3e; } .manual-note .link { border:0; background:none; padding:0; color:#1f48a3; text-decoration:underline; cursor:pointer; font:inherit; }
  .paper-title { font-size:15px; font-weight:700; line-height:1.36; margin:0 0 4px; overflow-wrap:anywhere; }
  .byline,.status { font-size:12px; color:#55555a; margin:4px 0 9px; }
  .raw-entry { font-size:13px; line-height:1.5; overflow-wrap:anywhere; margin:0 0 8px; }
