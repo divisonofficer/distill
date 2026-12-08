@@ -3,6 +3,7 @@
  import { activityUrl, archiveRequest, errorMessage, pdfUrl, safeSourceUrl, type LibraryClient, type PaperSummary, type PaperDetail, type ArchiveRequest, type ArchiveResponse } from '$lib/library/client';
  let { client, fixture = false, initialPaperId = null, onopenpdf, sharing }: { client: LibraryClient; fixture?: boolean; initialPaperId?: string | null; onopenpdf?: (paper: PaperSummary) => void; sharing?: Snippet } = $props();
  import { ensurePaperMetadata, paperMeta, type PaperMeta } from '$lib/library/paper-metadata';
+ import AddToProject from '$lib/components/projects/AddToProject.svelte';
  // Records captured from tool activity can lack a title/authors; the reader tab fills them from arXiv, so the list does too.
  const metaFor = (paper: PaperSummary): PaperMeta | undefined => paper.arxivId ? ($paperMeta[paper.arxivId] ?? $paperMeta[paper.arxivId.replace(/v[1-9]\d*$/, '')]) : undefined;
  const needsMeta = (paper: PaperSummary) => !!paper.arxivId && (!paper.authors.length || /^arXiv[\s:]?\d{4}\.\d{4,5}/i.test(paper.title.trim()));
@@ -142,6 +143,7 @@
     <h3>{titleOf(detail.paper)}</h3><p>{authorsOf(detail.paper).join(', ') || '저자 정보 없음'}</p>
     <p>{detail.paper.saved ? '보관됨' : '발견됨'} · {detail.paper.venue ?? '발행처 정보 없음'} · {detail.paper.publishedAt ?? '발행일 정보 없음'}</p>
     <p class="muted">{detail.paper.arxivId ? `arXiv:${detail.paper.arxivId}` : ''} {detail.paper.doi ? `DOI:${detail.paper.doi}` : ''}</p>
+    {#if detail.paper.arxivId || detail.paper.doi}<p><AddToProject label="프로젝트에 근거로 추가" build={() => ({ paper: { ...(detail!.paper.arxivId ? { arxivId: detail!.paper.arxivId } : {}), ...(detail!.paper.doi ? { doi: detail!.paper.doi } : {}), title: titleOf(detail!.paper) }, origin: 'library' })} /></p>{/if}
     <div class="toolbar">
      <button disabled={selectionLocked || (!selected.some((p) => p.paperId === detail?.paper.paperId) && selected.length >= 50)} onclick={() => detail && toggle(detail.paper)}>{selected.some((p) => p.paperId === detail?.paper.paperId) ? '보관 선택 제외' : detail.paper.saved ? '보관함에 있음 · 다시 선택' : '보관 선택'}</button>
      {#if pdfUrl(detail.paper.arxivId)}

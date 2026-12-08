@@ -16,7 +16,7 @@ import type { BoardRow } from '$lib/types';
 
 let { compact = false }: { compact?: boolean } = $props();
 const railControl = 'grid size-9 place-items-center rounded-[9px] text-neutral-700 hover:bg-neutral-200/80 focus-visible:outline-2 focus-visible:outline-sky-700 dark:text-neutral-200 dark:hover:bg-neutral-800';
-const chatMode = $derived(page.url.pathname === '/c' || page.url.pathname.startsWith('/c/') || page.url.pathname === '/library');
+const chatMode = $derived(page.url.pathname === '/c' || page.url.pathname.startsWith('/c/') || page.url.pathname === '/library' || page.url.pathname.startsWith('/projects'));
 const researchMode = $derived(page.url.pathname.startsWith('/research'));
 let workspaceHosts = $state.raw<WorkspaceHost[]>([]);
 const pairedHosts = $derived(workspaceHosts.filter((host) => host.origin !== page.url.origin));
@@ -218,6 +218,7 @@ return origin && origin !== (typeof location === 'undefined' ? '' : location.ori
  <button type="button" class={railControl} aria-label="새 채팅" title="새 채팅" disabled={creatingChat} onclick={createChat}><Icon name="new" class="size-[18px]" /></button>
  <a href="/c" class={railControl} aria-label="채팅 목록" title="채팅 목록"><Icon name="list" class="size-[18px]" /></a>
  <a href="/library" class={railControl} aria-label="논문 서재" title="논문 서재"><Icon name="book" class="size-[18px]" /></a>
+ <a href="/projects" class={railControl} aria-label="연구 프로젝트" title="연구 프로젝트"><Icon name="project" class="size-[18px]" /></a>
  {#if createError}<span class="sr-only" role="alert">채팅을 만들지 못했어요. {createError}</span>{/if}
  <a href="/new" class={railControl} aria-label="작업" title="작업"><Icon name="terminal" class="size-[18px]" /></a>
  {:else}
@@ -250,6 +251,7 @@ return origin && origin !== (typeof location === 'undefined' ? '' : location.ori
 <nav aria-label="채팅 목록" class="flex shrink-0 flex-col px-3 pt-1">
 <a href="/c" onclick={close} aria-current={page.route.id === '/c' || page.route.id === '/c/[id]' ? 'page' : undefined} class="flex h-9 items-center gap-2 rounded-lg px-3 text-sm text-neutral-700 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:text-neutral-300 dark:hover:bg-neutral-800"><Icon name="list" class="size-4" />채팅 목록</a>
 <a href="/library" onclick={close} aria-current={page.url.pathname === '/library' ? 'page' : undefined} class={['flex h-9 items-center gap-2 rounded-lg px-3 text-sm text-neutral-700 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:text-neutral-300 dark:hover:bg-neutral-800', page.url.pathname === '/library' && 'bg-neutral-200 dark:bg-neutral-800']}><Icon name="book" class="size-4 shrink-0" />논문 서재</a>
+<a href="/projects" onclick={close} aria-current={page.url.pathname === '/projects' ? 'page' : undefined} class={['flex h-9 items-center gap-2 rounded-lg px-3 text-sm text-neutral-700 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:text-neutral-300 dark:hover:bg-neutral-800', page.url.pathname === '/projects' && 'bg-neutral-200 dark:bg-neutral-800']}><Icon name="project" class="size-4 shrink-0" />연구 프로젝트</a>
 </nav>
 {:else}
 <section aria-label="연구" class="flex shrink-0 flex-col px-3 pt-2">

@@ -3,6 +3,7 @@
  import { page } from '$app/state';
  import LibraryBrowser from '$lib/components/library/LibraryBrowser.svelte';
  import LibrarySharing from '$lib/components/library/LibrarySharing.svelte';
+ import { projectsApi } from '$lib/projects';
  import { deletePaperPdf, libraryClient, paperForViewer, paperPdfStatus, safeSourceUrl, uploadPaperPdf, type PaperSummary } from '$lib/library/client';
  import PaperReader from '$lib/components/library/reader/PaperReader.svelte';
  import ReferenceLookup from '$lib/components/library/references/ReferenceLookup.svelte';
@@ -17,6 +18,16 @@
  let selection = $state.raw<PaperSelectionAnchor | null>(null);
  let openError = $state(''), opening = $state(false), restored = $state(false);
  let navigationRevision = 0;
+ // A saved project evidence asks the reader to show its page and quote.
+ let focus = $state.raw<{ page: number; quote?: string } | null>(null);
+ async function loadFocus() {
+  const project = page.url.searchParams.get('project'), evidenceId = page.url.searchParams.get('evidence');
+  if (!project || !evidenceId) return;
+  try {
+   const evidence = (await projectsApi.get(project)).evidence.find((e) => e.id === evidenceId);
+   if (evidence?.page || evidence?.quote) focus = { page: evidence.page ?? 1, ...(evidence.quote ? { quote: evidence.quote } : {}) };
+  } catch { /* The paper still opens; only the place is lost. */ }
+ }
  // Papers without a public arXiv copy: the owner can attach a PDF they downloaded themselves.
  let uploadedFor = $state<string | null>(null), uploadBusy = $state(false), uploadError = $state('');
  $effect(() => {
@@ -82,9 +93,16 @@
      opening = true;
      const paper = await paperForViewer(client, arxiv);
      if (!cancelled && revision === navigationRevision) {
-      if (paper) openPdf(paper);
+      if (paper) { openPdf(paper); await loadFocus(); }
       else openError = '이 arXiv 식별자는 PDF 뷰어에서 열 수 없어요.';
      }
+     return;
+    }
+    const savedPaper = page.url.searchParams.get('paper');
+    if (!fixture && savedPaper && page.url.searchParams.get('evidence')) {
+     opening = true;
+     const detail = await client.detail(savedPaper);
+     if (!cancelled && revision === navigationRevision) { openPdf(detail.paper); await loadFocus(); }
      return;
     }
     const saved = readNavigation(JSON.parse(sessionStorage.getItem(storageKey) ?? 'null'));
@@ -132,12 +150,12 @@
    <div class={['min-h-0 min-w-0 w-full border-l border-neutral-200 lg:w-[55%] dark:border-neutral-800', mobilePanel !== 'paper' && 'hidden lg:block']}>
     {#key openedPaper.paperId}
      {#if openedPaper.arxivId}
-      <PaperReader arxivId={openedPaper.arxivId} title={openedPaper.title} initialLocation={currentLocation} onposition={trackPosition} onselect={selectedReference} onopenreference={openReference} onclose={closePdf} />
+      <PaperReader arxivId={openedPaper.arxivId} title={openedPaper.title} {focus} initialLocation={currentLocation} onposition={trackPosition} onselect={selectedReference} onopenreference={openReference} onclose={closePdf} />
      {:else if uploadedFor === openedPaper.paperId}
       <div class="flex h-full min-h-0 flex-col">
        <div class="flex items-center gap-2 border-b border-neutral-200 px-3 py-1.5 text-sm dark:border-neutral-800"><span class="min-w-0 flex-1 truncate">내가 올린 PDF · 이 기기에만 저장돼요</span><button type="button" disabled={uploadBusy} title="PDF 파일만 지워요. 그동안 한 필기는 남아 있고, 같은 PDF를 다시 올리면 이어서 보여요." class="rounded border px-2 py-1 text-xs disabled:opacity-40" onclick={() => removePdf(openedPaper!)}>올린 PDF 지우기</button></div>
        {#if uploadError}<p role="alert" class="px-3 py-1 text-sm text-red-700">{uploadError}</p>{/if}
-       <div class="min-h-0 flex-1"><PaperReader arxivId={`upload:${openedPaper.paperId}`} uploadedPaperId={openedPaper.paperId} title={openedPaper.title} onclose={closePdf} /></div>
+       <div class="min-h-0 flex-1"><PaperReader arxivId={`upload:${openedPaper.paperId}`} uploadedPaperId={openedPaper.paperId} title={openedPaper.title} {focus} onclose={closePdf} /></div>
       </div>
      {:else}
       <section aria-label="PDF 없는 논문" class="space-y-3 p-4">

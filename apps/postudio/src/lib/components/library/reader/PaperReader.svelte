@@ -10,12 +10,16 @@
  import { bibliographyLabel, citationLabels, isCitationDestination, isInternalDestination, referenceAt, referenceDoi } from './pdf-references';
  import type { PDFDocumentProxy, PDFDocumentLoadingTask, RenderTask, TextLayer } from 'pdfjs-dist';
  import { readerJump } from '$lib/library/chat-reader';
+ import AddToProject from '$lib/components/projects/AddToProject.svelte';
+ import { evidenceFromAnchor } from '$lib/projects';
  import { boundedPosition, pdfPath, positionKey, selectionRects, validArxivId, type PaperSelectionAnchor, type ReaderLocation } from './reader-state';
 
- let { arxivId, title, uploadedPaperId, bare = false, onclose, onselect, selectionMode = 'manual', selectionLabel = '참고문헌 행으로 검토', initialLocation, onposition, onopenreference, onopenarxiv, oncontinuechat, resizing = false, enabled = true, evidence, onclearEvidence, onEvidenceReturn, onEvidenceVersionMismatch }: {
+ let { arxivId, title, uploadedPaperId, bare = false, focus = null, onclose, onselect, selectionMode = 'manual', selectionLabel = '참고문헌 행으로 검토', initialLocation, onposition, onopenreference, onopenarxiv, oncontinuechat, resizing = false, enabled = true, evidence, onclearEvidence, onEvidenceReturn, onEvidenceVersionMismatch }: {
   arxivId: string; title: string; onclose?: () => void;
   /** A PDF the owner uploaded for a library paper: loaded by paperId; notes go to a local-only store. `arxivId` is then the document key `upload:<paperId>`. */
   uploadedPaperId?: string;
+  /** "Show me this place" (a saved project evidence): go to the page and mark the quote if it is found. Not version-bound: only exact text is ever marked. */
+  focus?: { page: number; quote?: string } | null;
   /** The host already shows a tab for this paper: drop the title bar and keep its id/link in the control row. */
   bare?: boolean;
   initialLocation?: ReaderLocation | null;
@@ -395,6 +399,7 @@
     if (cancelled) return;
     container.dataset.ready = 'true';
     highlightIfReady(number);
+    focusIfReady(number);
     const annotations = await pdfPage.getAnnotations({intent: 'display'});
     if (cancelled) return;
     const overlay = node.querySelector('.citation-links');
@@ -671,6 +676,24 @@
   void find().catch(() => { if (!cancelled) bodyLookup = 'missing'; });
   return () => { cancelled = true; };
  });
+ let focusMarks = $state.raw<QuoteMatch['rects']>([]), focusState = $state<'idle' | 'found' | 'missing'>('idle');
+ function focusIfReady(number: number) {
+  if (!focus || number !== focus.page) return;
+  const target = sheet(number), layer = target?.querySelector<HTMLElement>('.textLayer[data-ready]');
+  if (!target || !layer) return;
+  if (!focus.quote) { focusMarks = []; focusState = 'missing'; return; }
+  const found = locateQuote(layer, target, focus.quote);
+  focusMarks = found.rects; focusState = found.rects.length ? 'found' : 'missing';
+  if (found.rects.length) jump(number, Math.max(0, found.rects[0].y * target.offsetHeight - 30));
+ }
+ $effect(() => {
+  const wanted = focus;
+  focusMarks = []; focusState = 'idle';
+  if (!wanted || !pdf) return;
+  const target = Math.min(Math.max(1, wanted.page), pdf.numPages);
+  untrack(() => changePage(target));
+  void tick().then(() => focusIfReady(target));
+ });
  let marks = $state.raw<QuoteMatch['rects']>([]);
  let evidenceState = $state<'checking' | 'found' | 'missing' | 'different'>('checking');
  let evidenceCoverage = $state(1);
@@ -716,7 +739,12 @@
   return { arxivId, pdfFingerprint: pdf.fingerprints[0], page: number, text,
    coordinateSpace: 'viewport-normalized', rects: selectionRects(Array.from(range.getClientRects()), target.getBoundingClientRect()) };
  }
+ let projectAnchor = $state.raw<PaperSelectionAnchor | null>(null);
  function captureSelection() {
+  // Using the add-to-project popover moves focus and collapses the text selection; keep the bar until it is closed.
+  if (window.document.activeElement?.closest('.selection-tool')) return;
+  if (tool === 'select') projectAnchor = selectedAnchor();
+  else projectAnchor = null;
   if (selectionMode === 'manual' && tool === 'select') selection = selectedAnchor();
  }
  function commitDraftSelection() {
@@ -780,6 +808,7 @@
     <div class="evidence-nav" class:selection-evidence={evidence.kind === 'selection'} title={evidenceState === 'different' ? 'PDF 버전이 달라 위치를 표시할 수 없어요' : evidenceState === 'missing' ? '정확한 문장을 찾지 못해 쪽만 표시했어요' : ''}>
      <span class="evidence-label" role="status">{evidence.kind === 'page' && !activeEvidence ? (pageMismatch ? '인용한 PDF 버전과 달라요' : '인용한 PDF 버전 확인 중…') : evidence.kind === 'body' && !activeEvidence ? (bodyLookup === 'too_long' ? 'PDF 검색 범위 초과' : bodyLookup === 'missing' ? 'PDF에서 정확한 위치를 못 찾았어요' : 'PDF에서 원문 찾는 중…') : evidenceState === 'found' ? `${evidence.kind === 'selection' ? '선택' : '근거'} · PDF ${activeEvidence?.page}쪽` : evidenceState === 'missing' ? `PDF ${activeEvidence?.page}쪽${evidence.kind === 'page' && !evidence.quote ? ' · 페이지 참조' : ' · 위치 미확인'}` : evidenceState === 'different' ? '버전 다름' : '근거 확인 중…'}</span>
      {#if evidence.kind === 'page' && onEvidenceReturn && evidenceState !== 'found'}<button type="button" aria-label="답변의 인용으로 돌아가기" onclick={onEvidenceReturn}>↩</button>{/if}
+     {#if activeEvidence && evidence.quote}<AddToProject label="프로젝트에" build={() => ({ paper: { arxivId: evidence.arxivId, title: displayTitle }, page: evidence.page, quote: evidence.quote.slice(0, 4000), ...(evidence.fingerprint ? { pdfFingerprint: evidence.fingerprint } : {}), ...(evidence.sha256 ? { pdfSha256: evidence.sha256 } : {}), origin: 'chat' })} />{/if}
      {#if onclearEvidence}<button type="button" aria-label="근거 표시 닫기" onclick={onclearEvidence}>×</button>{/if}
     </div>
    {/if}
@@ -787,6 +816,12 @@
    {#if sourceUrl}<button class="icon" type="button" aria-label="논문 정보" title="논문 정보" aria-expanded={infoOpen} onclick={openInfo}>ⓘ</button>{/if}
   </div>
  </nav>
+ {#if focus?.quote && focusState === 'missing'}
+  <details class="evidence-excerpt" open>
+   <summary>PDF {focus.page}쪽 · 저장한 구절의 위치를 찾지 못했어요</summary>
+   <blockquote>{focus.quote}</blockquote>
+  </details>
+ {/if}
  {#if activeEvidence?.quote && evidenceState === 'found' && evidenceCoverage < 1}
   <details class="evidence-excerpt">
    <summary>PDF {activeEvidence.page}쪽 원문 발췌 · 찾은 문장만 표시했어요 ({Math.round(evidenceCoverage * 100)}%)</summary>
@@ -876,11 +911,13 @@
    </div>
   </div>
  {/if}
- {#if selectionMode === 'manual' && selection && onselect}
+ {#if projectAnchor || (selectionMode === 'manual' && selection && onselect)}
+  {@const picked = selection ?? projectAnchor}
   <div class="selection-tool" role="group" aria-label="선택한 문장">
-   <span>p.{selection.page} · {selection.text.length}자 선택</span>
-   <button type="button" onmousedown={(event) => event.preventDefault()} onclick={() => { if (selection) onselect?.(selection); }}>{selectionLabel}</button>
-   <button type="button" aria-label="선택 닫기" onclick={() => { selection = null; window.getSelection()?.removeAllRanges(); }}>×</button>
+   {#if picked}<span>p.{picked.page} · {picked.text.length}자 선택</span>{/if}
+   {#if selectionMode === 'manual' && selection && onselect}<button type="button" onmousedown={(event) => event.preventDefault()} onclick={() => { if (selection) onselect?.(selection); }}>{selectionLabel}</button>{/if}
+   <AddToProject build={() => { const anchor = selection ?? projectAnchor; return anchor ? evidenceFromAnchor(anchor, displayTitle) : null; }} />
+   <button type="button" aria-label="선택 닫기" onclick={() => { selection = null; projectAnchor = null; window.getSelection()?.removeAllRanges(); }}>×</button>
   </div>
  {/if}
  {#if infoOpen}
@@ -967,6 +1004,9 @@
          <canvas aria-label="PDF {number}쪽"></canvas>
          <div class="textLayer"></div>
          <div class="citation-links"></div>
+         {#if focus?.page === number && focusMarks.length}
+          <div class="evidence-layer selection-evidence">{#each focusMarks as mark}<span aria-hidden="true" class="evidence-mark" style:left={`${mark.x * 100}%`} style:top={`${mark.y * 100}%`} style:width={`${mark.width * 100}%`} style:height={`${mark.height * 100}%`}></span>{/each}</div>
+         {/if}
          {#if activeEvidence?.page === number && marks.length}
           <div class="evidence-layer" class:selection-evidence={activeEvidence.kind === 'selection'}>
            {#each marks as mark}<span aria-hidden="true" class="evidence-mark" style:left={`${mark.x * 100}%`} style:top={`${mark.y * 100}%`} style:width={`${mark.width * 100}%`} style:height={`${mark.height * 100}%`}></span>{/each}
