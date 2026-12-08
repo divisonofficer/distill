@@ -7,7 +7,10 @@ export interface Memo {
  points?: [number, number, number][]; width?: number;
 }
 export interface NoteView { memo: Memo; editable: boolean }
-const path = (id: string) => `/api/library/arxiv/${encodeURIComponent(id)}/notes`;
+// An uploaded PDF's document id is `upload:<paperId>`; its notes live in a separate, local-only store.
+const path = (id: string) => id.startsWith('upload:')
+ ? `/api/library/papers/${encodeURIComponent(id.slice('upload:'.length))}/pdf-notes`
+ : `/api/library/arxiv/${encodeURIComponent(id)}/notes`;
 export async function loadNotes(id: string, signal: AbortSignal): Promise<NoteView[]> {
  const response = await fetch(path(id), {signal, cache:'no-store'});
  if (!response.ok) throw new Error('load-notes');

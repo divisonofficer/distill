@@ -13,7 +13,7 @@
 
  let { arxivId, title, uploadedPaperId, bare = false, onclose, onselect, selectionMode = 'manual', selectionLabel = '참고문헌 행으로 검토', initialLocation, onposition, onopenreference, onopenarxiv, oncontinuechat, resizing = false, enabled = true, evidence, onclearEvidence, onEvidenceReturn, onEvidenceVersionMismatch }: {
   arxivId: string; title: string; onclose?: () => void;
-  /** A PDF the owner uploaded for a library paper: loaded by paperId, no notes/annotations yet. `arxivId` is then only a unique document key. */
+  /** A PDF the owner uploaded for a library paper: loaded by paperId; notes go to a local-only store. `arxivId` is then the document key `upload:<paperId>`. */
   uploadedPaperId?: string;
   /** The host already shows a tab for this paper: drop the title bar and keep its id/link in the control row. */
   bare?: boolean;
@@ -90,7 +90,7 @@
    try { const result = await loadNotes(id,abort.signal); if (!abort.signal.aborted && sequence === request) notes = result; }
    catch { if (!abort.signal.aborted && sequence === request && !notes.length) noteError = '메모를 불러오지 못했어요.'; }
   };
-  if (!uploadedPaperId) void refreshNotes();
+  void refreshNotes();
   const timer = setInterval(() => { if (enabled && window.document.visibilityState === 'visible') void refreshNotes(); }, 12000);
   return () => { abort.abort(); clearInterval(timer); };
  });
@@ -196,7 +196,7 @@
    if (dockOpen) { closeDock(); return; }
   }
   const next = ({ v: 'select', h: 'highlight', p: 'pen', e: 'erase', n: 'note' } as Record<string, Tool>)[event.key.toLowerCase()];
-  if (next && readerRoot.contains(target) && !uploaded && (next !== 'select' || dockOpen)) { setTool(next); event.preventDefault(); }
+  if (next && readerRoot.contains(target) && (next !== 'select' || dockOpen)) { setTool(next); event.preventDefault(); }
  }
  function editMemo(view: NoteView) { editingNote = view; noteText = view.memo.text; noteError = ''; }
  function placeMemo(event: MouseEvent, number: number) {
@@ -219,6 +219,7 @@
  async function toggleNotes() {
   notesOpen = !notesOpen;
   if (!notesOpen) return;
+  if (uploaded) { sharingNotes = null; return; }
   try { sharingNotes = await memoSharing(); } catch { sharingNotes = null; }
  }
  async function changeNoteSharing(enabled: boolean) {
@@ -758,7 +759,7 @@
    <button type="button" aria-pressed={two} disabled={!twoAvailable} title={twoAvailable ? '두 쪽씩 나란히 보기' : '리더를 넓히면 쓸 수 있어요'} onclick={() => configureView({layout:'two'})}><span class="layout-glyph" aria-hidden="true">▯▯</span>두 쪽</button>
   </div>
   {#if uploaded}
-   <span class="upload-note" role="note" title="필기·인용 연결은 arXiv 논문에서만 쓸 수 있어요">올린 PDF · 읽기 전용</span>
+   <span class="upload-note" role="note" title="올린 PDF와 그 필기는 이 기기에만 저장되고 공유되지 않아요">올린 PDF · 이 기기에만 저장</span>
   {/if}
   <div class="reader-actions">
    {#if bare}
@@ -772,7 +773,7 @@
      {#if onclearEvidence}<button type="button" aria-label="근거 표시 닫기" onclick={onclearEvidence}>×</button>{/if}
     </div>
    {/if}
-   {#if !uploaded}<button type="button" class="list-button" aria-expanded={notesOpen} onclick={toggleNotes}>필기 <b>{versionNotes.length || 0}</b></button>{/if}
+   <button type="button" class="list-button" aria-expanded={notesOpen} onclick={toggleNotes}>필기 <b>{versionNotes.length || 0}</b></button>
    {#if sourceUrl}<button class="icon" type="button" aria-label="논문 정보" title="논문 정보" aria-expanded={infoOpen} onclick={openInfo}>ⓘ</button>{/if}
   </div>
  </nav>
@@ -789,7 +790,7 @@
   </details>
  {/if}
 
- {#if !uploaded && pdf}
+ {#if pdf}
   {#if !dockOpen}
    <div class="dock dock-mini" class:dock-dim={scrolling}><button type="button" class="dock-pill" onclick={() => setTool('highlight')}><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>필기<kbd>H</kbd></button></div>
   {:else}
@@ -847,6 +848,7 @@
     <button class="memo-list-item" type="button" onclick={() => changePage(inkPage)}>PDF {inkPage}쪽 · 펜 필기 {versionNotes.filter(view => kindOf(view.memo) === 'ink' && view.memo.page === inkPage).length}획<span>p.{inkPage} 열기</span></button>
    {/each}
    <div class="memo-sharing">
+    {#if uploaded}<p>올린 PDF의 필기는 이 기기에만 저장되고 호스트 간에 공유되지 않아요.</p>{/if}
     {#if sharingNotes === true}<button type="button" onclick={() => changeNoteSharing(false)}>메모 공유 중지</button>
     {:else if sharingNotes === false && !confirmSharing}<button type="button" onclick={() => confirmSharing=true}>호스트 간 메모 공유 설정</button>{/if}
     {#if confirmSharing}<p>양쪽 호스트에서 이 설정과 서재 공유를 켜면, 승인된 호스트에 이전 메모와 새 메모가 전송돼요. 이미 받은 사본은 공유를 꺼도 남아요.</p><button type="button" onclick={() => changeNoteSharing(true)}>동의하고 공유 켜기</button> <button type="button" onclick={() => confirmSharing=false}>취소</button>{/if}
@@ -1058,6 +1060,17 @@
  @keyframes dock-pop { from { opacity:0; transform:translate(-50%,6px) scale(.96); } to { opacity:1; transform:translate(-50%,0) scale(1); } }
  @keyframes dock-fade { 0%,70% { opacity:1; } 100% { opacity:0; } }
  @media (prefers-reduced-motion: reduce) { .dock,.pal,.modetip { animation:none; transition:none; } .modetip { animation:none; } }
+ /* Narrow reader (<520px): the dock sits at the bottom-right, stacked vertically, so it never covers the page centre. */
+ @keyframes dock-rise-side { from { opacity:0; transform:translateY(8px) scale(.98); } to { opacity:1; transform:none; } }
+ @keyframes dock-pop-side { from { opacity:0; transform:translateY(6px) scale(.96); } to { opacity:1; transform:none; } }
+ @container reader (max-width:520px) {
+  .dock { left:auto; right:10px; bottom:12px; transform:none; max-width:none; max-height:calc(100% - 24px); overflow-x:visible; overflow-y:auto; animation-name:dock-rise-side; }
+  .dock:not(.dock-mini) { flex-direction:column; border-radius:16px; }
+  .dock-mini { border-radius:22px; }
+  .dsep { width:22px; height:1px; margin:4px 0; }
+  .pal { left:auto; right:64px; bottom:12px; transform:none; animation-name:dock-pop-side; }
+  .modetip { left:auto; right:64px; bottom:12px; transform:none; animation-name:dock-pop-side,dock-fade; }
+ }
  .upload-note { font-size:12px; font-weight:600; color:#55555a; padding:0 8px; white-space:nowrap; }
  .zoom { position:relative; padding-inline:5px 4px; }
  .zoom::before { content:''; position:absolute; inset:5px auto 5px 0; border-left:1px solid #e6e6e8; }

@@ -135,7 +135,7 @@
       <PaperReader arxivId={openedPaper.arxivId} title={openedPaper.title} initialLocation={currentLocation} onposition={trackPosition} onselect={selectedReference} onopenreference={openReference} onclose={closePdf} />
      {:else if uploadedFor === openedPaper.paperId}
       <div class="flex h-full min-h-0 flex-col">
-       <div class="flex items-center gap-2 border-b border-neutral-200 px-3 py-1.5 text-sm dark:border-neutral-800"><span class="min-w-0 flex-1 truncate">내가 올린 PDF · 이 기기에만 저장돼요</span><button type="button" disabled={uploadBusy} class="rounded border px-2 py-1 text-xs disabled:opacity-40" onclick={() => removePdf(openedPaper!)}>올린 PDF 지우기</button></div>
+       <div class="flex items-center gap-2 border-b border-neutral-200 px-3 py-1.5 text-sm dark:border-neutral-800"><span class="min-w-0 flex-1 truncate">내가 올린 PDF · 이 기기에만 저장돼요</span><button type="button" disabled={uploadBusy} title="PDF 파일만 지워요. 그동안 한 필기는 남아 있고, 같은 PDF를 다시 올리면 이어서 보여요." class="rounded border px-2 py-1 text-xs disabled:opacity-40" onclick={() => removePdf(openedPaper!)}>올린 PDF 지우기</button></div>
        {#if uploadError}<p role="alert" class="px-3 py-1 text-sm text-red-700">{uploadError}</p>{/if}
        <div class="min-h-0 flex-1"><PaperReader arxivId={`upload:${openedPaper.paperId}`} uploadedPaperId={openedPaper.paperId} title={openedPaper.title} onclose={closePdf} /></div>
       </div>
@@ -148,7 +148,7 @@
          {uploadBusy ? '올리는 중…' : 'PDF 올려서 보기'}
          <input type="file" accept="application/pdf,.pdf" class="sr-only" disabled={uploadBusy} onchange={(event) => pickPdf(openedPaper!, event.currentTarget)} />
         </label>
-        <p class="text-xs text-neutral-600">PDF 파일만, 최대 40 MiB. 필기·인용 연결은 arXiv 논문에서만 쓸 수 있어요.</p>
+        <p class="text-xs text-neutral-600">PDF 파일만, 최대 40 MiB. 형광펜·펜·메모는 쓸 수 있고 이 기기에만 저장돼요. 채팅 근거 연결은 arXiv 논문에서만 돼요.</p>
        {/if}
        {#if uploadError}<p role="alert" class="text-sm text-red-700">{uploadError}</p>{/if}
        {#if safeSourceUrl(openedPaper.sourceUrl)}<p><a class="underline" href={safeSourceUrl(openedPaper.sourceUrl)!} target="_blank" rel="noopener noreferrer">출처 링크 ↗</a></p>{/if}

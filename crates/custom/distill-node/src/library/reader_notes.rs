@@ -45,6 +45,14 @@ const COLORS: [&str; 6] = ["yellow", "green", "pink", "blue", "black", "red"];
 const MAX_SERIALIZED_PAGE: usize = 180 * 1024;
 impl Memo {
     fn valid(&self) -> bool {
+        self.valid_with(exact_arxiv_id(&self.arxiv_id))
+    }
+    /// For notes on an uploaded PDF: the document key is `upload:<paper id>`, not an arXiv id.
+    /// Those notes live in a separate local-only store and never enter the synced snapshot.
+    pub(crate) fn valid_for_document(&self, document: &str) -> bool {
+        self.valid_with(self.arxiv_id == document)
+    }
+    fn valid_with(&self, key_ok: bool) -> bool {
         self.id.len() == 36
             && self.id.bytes().enumerate().all(|(i, b)| {
                 if [8, 13, 18, 23].contains(&i) {
@@ -53,7 +61,7 @@ impl Memo {
                     b.is_ascii_hexdigit()
                 }
             })
-            && exact_arxiv_id(&self.arxiv_id)
+            && key_ok
             && (8..=128).contains(&self.fingerprint.len())
             && self.fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
             && (1..=100000).contains(&self.page)

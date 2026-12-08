@@ -8,7 +8,7 @@
 //!
 //! Uploads travel as base64 inside JSON: the guard requires `application/json` on every write,
 //! and that rule is the CSRF defence, so it is deliberately not relaxed for this route.
-use crate::library::LibraryStore;
+use crate::library::{LibraryStore, notes::{Memo, View}};
 use crate::library_pdf::{error, pdf_response, range_error};
 use axum::{
     Json, Router,
@@ -76,6 +76,10 @@ pub fn router(library: LibraryStore, library_dir: PathBuf) -> Router {
                 .layer(DefaultBodyLimit::max(BODY_LIMIT)),
         )
         .route("/api/library/papers/{paper_id}/pdf-status", get(status))
+        .route(
+            "/api/library/papers/{paper_id}/pdf-notes",
+            get(get_notes).put(put_note).layer(DefaultBodyLimit::max(96 * 1024)),
+        )
         .with_state(state)
 }
 
@@ -300,6 +304,104 @@ async fn delete_pdf(State(state): State<UploadState>, Path(id): Path<String>) ->
     Json(Status { has_pdf: false, size: None }).into_response()
 }
 
+
+/// Annotations on an uploaded PDF. Deliberately NOT the library's reader-notes store: that store is
+/// replicated to peers (and rejects non-arXiv keys), while these quote paywalled text and stay local.
+#[derive(Default, Serialize, Deserialize)]
+struct NoteFile {
+    counter: u64,
+    notes: BTreeMap<String, Memo>,
+}
+const MAX_NOTES: usize = 10_000;
+
+/// Same revision rules as the library's own notes: create at revision 0, change or revive a note only
+/// from its current revision with unchanged identity fields, otherwise a conflict.
+fn apply_note(file: &mut NoteFile, memo: Memo) -> Result<Memo, &'static str> {
+    match file.notes.get(&memo.id) {
+        Some(old)
+            if old.revision == memo.revision
+                && old.kind == memo.kind
+                && old.fingerprint == memo.fingerprint
+                && old.page == memo.page
+                && old.x == memo.x
+                && old.y == memo.y => {}
+        None if memo.revision == 0 && !memo.deleted && file.notes.len() < MAX_NOTES => {}
+        _ => return Err("request_conflict"),
+    }
+    file.counter = file.counter.checked_add(1).ok_or("library_unavailable")?;
+    let saved = Memo { revision: file.counter, ..memo };
+    file.notes.insert(saved.id.clone(), saved.clone());
+    Ok(saved)
+}
+
+impl UploadState {
+    fn notes_name(canonical: &str) -> String {
+        format!("notes-{}.json", sha256_hex(canonical.as_bytes()))
+    }
+    async fn read_notes(&self, canonical: &str) -> Result<NoteFile, Response> {
+        match tokio::fs::read(self.dir.join(Self::notes_name(canonical))).await {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| unavailable()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(NoteFile::default()),
+            Err(_) => Err(unavailable()),
+        }
+    }
+}
+
+async fn get_notes(State(state): State<UploadState>, Path(id): Path<String>) -> Response {
+    let canonical = match state.canonical(&id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let file = match state.read_notes(&canonical).await {
+        Ok(file) => file,
+        Err(response) => return response,
+    };
+    // Notes are addressed by the id the reader opened the paper with.
+    let document = format!("upload:{id}");
+    let views: Vec<View> = file
+        .notes
+        .values()
+        .filter(|memo| !memo.deleted)
+        .map(|memo| View { memo: Memo { arxiv_id: document.clone(), ..memo.clone() }, editable: true })
+        .collect();
+    Json(views).into_response()
+}
+
+async fn put_note(
+    State(state): State<UploadState>,
+    Path(id): Path<String>,
+    Json(memo): Json<Memo>,
+) -> Response {
+    let document = format!("upload:{id}");
+    if !memo.valid_for_document(&document) {
+        return error(StatusCode::BAD_REQUEST, "invalid_reader_note");
+    }
+    let canonical = match state.canonical(&id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let _guard = state.lock.lock().await;
+    if let Err(response) = state.ensure_dir().await {
+        return response;
+    }
+    let mut file = match state.read_notes(&canonical).await {
+        Ok(file) => file,
+        Err(response) => return response,
+    };
+    let saved = match apply_note(&mut file, memo) {
+        Ok(saved) => saved,
+        Err("request_conflict") => return error(StatusCode::CONFLICT, "request_conflict"),
+        Err(_) => return unavailable(),
+    };
+    let Ok(bytes) = serde_json::to_vec(&file) else {
+        return unavailable();
+    };
+    if let Err(response) = state.write_atomic(&UploadState::notes_name(&canonical), bytes).await {
+        return response;
+    }
+    Json(saved).into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,5 +426,50 @@ mod tests {
         let encoded = MAX_UPLOAD.div_ceil(3) * 4;
         assert!(BODY_LIMIT > encoded);
         assert!(MAX_UPLOAD / 3 * 4 + 8 >= encoded - 4);
+    }
+
+    fn memo(id: &str, revision: u64) -> Memo {
+        Memo {
+            id: id.into(),
+            arxiv_id: "upload:paper_x".into(),
+            fingerprint: "abcdef0123".into(),
+            page: 1,
+            x: 10,
+            y: 20,
+            text: "note".into(),
+            deleted: false,
+            revision,
+            kind: Default::default(),
+            color: None,
+            rects: vec![],
+            points: vec![],
+            width: None,
+        }
+    }
+
+    #[test]
+    fn upload_notes_follow_the_library_revision_rules() {
+        let mut file = NoteFile::default();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let first = apply_note(&mut file, memo(id, 0)).unwrap();
+        assert_eq!(first.revision, 1);
+        assert_eq!(apply_note(&mut file, memo(id, 0)), Err("request_conflict"), "stale revision");
+        let edited = apply_note(&mut file, Memo { text: "changed".into(), ..memo(id, 1) }).unwrap();
+        assert_eq!(edited.revision, 2);
+        let moved = Memo { x: 99, ..memo(id, 2) };
+        assert_eq!(apply_note(&mut file, moved), Err("request_conflict"), "identity fields are fixed");
+        let tombstone = Memo { deleted: true, text: String::new(), ..memo(id, 2) };
+        assert_eq!(apply_note(&mut file, tombstone).unwrap().revision, 3);
+        let other = "22222222-2222-4222-8222-222222222222";
+        let deleted_new = Memo { deleted: true, text: String::new(), ..memo(other, 0) };
+        assert_eq!(apply_note(&mut file, deleted_new), Err("request_conflict"), "no creating tombstones");
+    }
+
+    #[test]
+    fn upload_notes_are_keyed_by_the_upload_document_not_an_arxiv_id() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        assert!(memo(id, 0).valid_for_document("upload:paper_x"));
+        assert!(!memo(id, 0).valid_for_document("upload:paper_y"));
+        assert!(!memo(id, 0).valid_for_document("2501.12345"));
     }
 }
