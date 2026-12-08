@@ -124,7 +124,7 @@ export function renderMarkdown(src: string, citations: readonly { url: string }[
   name:'postudioPagePending', level:'inline' as const,
   start(source:string) { const i=source.indexOf(PENDING_CHIP); return i < 0 ? undefined : i; },
   tokenizer(source:string) { return source.startsWith(PENDING_CHIP) ? {type:'postudioPagePending',raw:PENDING_CHIP} : undefined; },
-  renderer() { return '<span class="paper-evidence-inline paper-evidence-pending" role="img" aria-label="근거 확인 중">p.··</span>'; }
+  renderer() { return '<span class="paper-evidence-inline paper-evidence-pending" role="img" aria-label="근거 확인 중">· · ·</span>'; }
  }] : []), ...(pageCitations.length ? [{
   name:'postudioPageLink', level:'inline' as const,
   start(source:string) { const i=source.indexOf('[[POSTUDIO_PAGE_LINK_'); return i < 0 ? undefined : i; },

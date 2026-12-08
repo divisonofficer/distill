@@ -74,8 +74,9 @@ function copyOnClick(node: HTMLElement) {
 	.md :global(.paper-web:hover) { color:#1f48a3; }
 	.md :global(.page-link) { padding:0; border:0; background:none; font:inherit; color:#1f48a3; text-decoration:underline dotted; text-underline-offset:3px; cursor:pointer; }
 	.md :global(.page-link:hover), .md :global(.page-link:focus-visible) { text-decoration-style:solid; }
-	.md :global(.paper-evidence-pending) { min-width:44px; justify-content:center; color:#b8975a; border-style:dashed; animation:pending-chip 1.2s ease-in-out infinite; }
-	@keyframes -global-pending-chip { 0%,100% { opacity:.45; } 50% { opacity:1; } }
+	/* Same footprint as the confirmed chip (badge + "p.N"), so confirming it does not move the text. */
+	.md :global(.paper-evidence-pending) { min-width:56px; justify-content:center; color:#8a8a90; border:1px solid #e0e0e3; background:linear-gradient(90deg,#f4f4f5 0%,#fafafb 50%,#f4f4f5 100%) 0 0/200% 100%; letter-spacing:.1em; animation:pending-chip 1.4s linear infinite; }
+	@keyframes -global-pending-chip { from { background-position:200% 0; } to { background-position:-200% 0; } }
 	@media (prefers-reduced-motion: reduce) { .md :global(.paper-evidence-pending) { animation:none; } }
 	.md :global(.paper-evidence-inline) { display:inline-flex; align-items:center; gap:3px; height:20px; padding:0 6px 0 4px; margin-inline:3px; border-radius:10px; border:1px solid #f0dcb4; background:#fffaeb; color:#7a5200; font:700 11px/1 system-ui,sans-serif; vertical-align:.12em; }
 	.md :global(.paper-evidence-inline span) { display:grid; place-items:center; width:14px; height:14px; border-radius:50%; background:#e0a800; color:#fff; font-size:9px; }
