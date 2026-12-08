@@ -24,6 +24,7 @@ struct ChatCompleteRequest {
     account_id: Option<String>,
     #[serde(default)]
     library_bridge: Option<super::library_capture::BridgeCapability>,
+    pdf_context: Option<super::chat_completion_loop::chat_page_evidence::PdfContext>,
 }
 
 #[derive(Deserialize)]
@@ -74,7 +75,7 @@ impl ChatProgress {
         self.text.push_str(&delta[..end]);
 
         let growth = self.text.len().saturating_sub(self.last_notification_len);
-        let threshold = MIN_PROGRESS_GROWTH.max(self.last_notification_len / 2);
+        let threshold = (self.last_notification_len / 2).clamp(MIN_PROGRESS_GROWTH, 384);
         if growth >= threshold && self.last_notification_at.elapsed() >= PROGRESS_INTERVAL {
             self.notify();
         }
@@ -171,6 +172,13 @@ pub(crate) async fn handle(agent: &MvpAgent, args: &acp::ExtRequest, scoped: boo
         return Err(acp::Error::invalid_params()
             .data("library capability requires local account execution"));
     }
+    if request
+        .pdf_context
+        .as_ref()
+        .is_some_and(|pdf| !scoped || request.library_bridge.is_none() || !pdf.valid())
+    {
+        return Err(acp::Error::invalid_params().data("invalid PDF context"));
+    }
     let mut progress = request
         .request_id
         .clone()
@@ -256,6 +264,7 @@ pub(crate) async fn handle(agent: &MvpAgent, args: &acp::ExtRequest, scoped: boo
             .as_mut()
             .map(|p| p as &mut dyn super::chat_completion_loop::Progress),
         request.library_bridge,
+        request.pdf_context,
     )
     .await?;
     to_raw_response(&ChatCompleteResponse {
@@ -275,6 +284,7 @@ mod tests {
             request_id: None,
             account_id: None,
             library_bridge: None,
+            pdf_context: None,
         }
     }
 

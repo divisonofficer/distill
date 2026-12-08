@@ -1,6 +1,6 @@
 //! Read-only, local reference lookup. The caller must authorize access to this LibraryStore.
 //! This module neither extracts PDF references nor persists reference relationships.
-use super::{normalize_arxiv_id, normalize_doi, LibraryStore, PaperSummary};
+use super::{LibraryStore, PaperSummary, normalize_arxiv_id, normalize_doi};
 use serde::{Deserialize, Serialize};
 
 /// Caller-provided extraction/selection, scoped to an exact source PDF version.
@@ -117,10 +117,53 @@ pub fn resolve_reference(
     {
         return response(Unavailable, "insufficient_metadata");
     }
+    if title.is_none() && (reference.authors.is_empty() || reference.year.is_none()) {
+        let Ok((doi_paper, arxiv_paper)) =
+            store.exact_reference_aliases(doi.as_deref(), arxiv.as_deref())
+        else {
+            return response(Unavailable, "library_unavailable");
+        };
+        let mut candidates: Vec<ReferenceCandidate> = Vec::new();
+        for (paper, evidence) in [
+            (doi_paper, MatchEvidence::ExactDoi),
+            (arxiv_paper, MatchEvidence::ExactArxiv),
+        ] {
+            if let Some(paper) = paper {
+                if let Some(existing) = candidates
+                    .iter_mut()
+                    .find(|item| item.paper.paper_id == paper.paper_id)
+                {
+                    existing.evidence.push(evidence);
+                } else {
+                    candidates.push(ReferenceCandidate {
+                        paper,
+                        evidence: vec![evidence],
+                    });
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return response(NotFound, "no_local_match");
+        }
+        let expected = usize::from(doi.is_some()) + usize::from(arxiv.is_some());
+        let verified = candidates.len() == 1 && candidates[0].evidence.len() == expected;
+        return ReferenceResolution {
+            status: if verified { Found } else { Ambiguous },
+            target_paper_id: verified.then(|| candidates[0].paper.paper_id.clone()),
+            candidates,
+            reason: if verified {
+                "verified_identifier"
+            } else {
+                "confirmation_required"
+            }
+            .into(),
+            candidates_truncated: false,
+        };
+    }
     let mut exact = Vec::new();
     let mut possible = Vec::new();
     let mut cursor = None;
-    // Until the store provides a consistent exact-alias query, explicitly report scan limits.
+    // Metadata suggestions still use a bounded scan; exact-only lookups above never page.
     for page_index in 0..200 {
         let page = match store.list("", false, 50, cursor.as_deref()) {
             Ok(page) => page,

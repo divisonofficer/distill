@@ -3,13 +3,21 @@ import { renderMarkdown } from '$lib/markdown';
 import { markdownControls } from '$lib/markdown-controls';
 import 'katex/dist/katex.min.css';
 
-let { text, lineHeight = '1.75', citations = [], oncitation }: { text: string; lineHeight?: string; citations?: readonly { url: string }[]; oncitation?: (number: number) => void } = $props();
-const html = $derived(renderMarkdown(text, citations));
+let { text, lineHeight = '1.75', citations = [], oncitation, evidencePage, onevidence, pageCitations = [], onpagecitation }: { text: string; lineHeight?: string; citations?: readonly { url: string }[]; oncitation?: (number: number) => void; evidencePage?: number; onevidence?: () => void; pageCitations?: readonly {page:number;quote:string|null}[]; onpagecitation?: (number:number) => void } = $props();
+const html = $derived(renderMarkdown(text, citations, evidencePage, pageCitations));
 
 function copyOnClick(node: HTMLElement) {
-	return markdownControls(node, (number) => {
+	const evidence = (event: MouseEvent) => {
+		if (!(event.target instanceof Element)) return;
+		if (evidencePage && event.target.closest('button[data-paper-evidence="1"]')) onevidence?.();
+		const number = Number(event.target.closest<HTMLElement>('button[data-page-evidence]')?.dataset.pageEvidence);
+		if (Number.isInteger(number) && number > 0 && number <= pageCitations.length) onpagecitation?.(number);
+	};
+	node.addEventListener('click', evidence);
+	const stop = markdownControls(node, (number) => {
 		if (Number.isInteger(number) && number > 0 && number <= citations.length) oncitation?.(number);
 	});
+	return () => { stop(); node.removeEventListener('click', evidence); };
 }
 </script>
 
@@ -52,6 +60,12 @@ function copyOnClick(node: HTMLElement) {
 	.md :global(hr) { border: 0; border-top: 1px solid #ececef; margin: 26px 0; }
 	:global(.dark) .md :global(hr) { border-top-color: #3f3f46; }
 	.md :global(.chat-citation) { margin-inline: 3px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 5px; background: #e8eefc; color: #1f48a3; font: 700 11px/1 ui-monospace, monospace; vertical-align: .15em; }
+	.md :global(.paper-evidence-inline) { display:inline-flex; align-items:center; gap:3px; height:20px; padding:0 6px 0 4px; margin-inline:3px; border-radius:10px; border:1px solid #f0dcb4; background:#fffaeb; color:#7a5200; font:700 11px/1 system-ui,sans-serif; vertical-align:.12em; }
+	.md :global(.paper-evidence-inline span) { display:grid; place-items:center; width:14px; height:14px; border-radius:50%; background:#e0a800; color:#fff; font-size:9px; }
+	.md :global(.paper-page-only) { background:transparent; color:#62626b; border-color:#d4d4da; }
+	.md :global(.paper-page-only span) { background:#73737e; }
+	:global(.dark) .md :global(.paper-page-only) { color:#c4c4cf; border-color:#52525b; }
+	.md :global(.paper-evidence-inline:hover), .md :global(.paper-evidence-inline:focus-visible) { outline:2px solid #e0a800; outline-offset:1px; }
 	.md :global(.chat-citation:focus-visible) { outline: 2px solid #2b59c3; outline-offset: 2px; }
 	.md :global(p:has(> .chat-citation:first-child)) { color: #66666b; font-size: .8125rem; }
 	:global(.dark) .md :global(p:has(> .chat-citation:first-child)) { color: #a1a1aa; }
@@ -121,6 +135,12 @@ function copyOnClick(node: HTMLElement) {
 	.md :global(.code--term .hljs-built_in) { color: #a9c2ff; }
 	.md :global(.math-block) { position: relative; margin-block: 14px; padding: 32px 16px 14px; border: 1px solid #f0f0f2; border-radius: 12px; background: #fafafb; overflow-x: auto; overflow-y: hidden; text-align: center; }
 	.md :global(.math-block .katex-display) { margin: 0; }
+	/* KaTeX already splits top-level operators into unbreakable .katex-base runs.
+	   Let those runs wrap without splitting fractions, matrices, or glyphs. */
+	.md :global(.math-block .katex-display > .katex > .katex-html) { white-space: normal; }
+	.md :global(.math-block .katex-html > .katex-base) { white-space: nowrap; }
+	.md :global(.math-block .katex-html:has(> .katex-tag)) { padding-inline: 2.5em; }
+	.md :global(.math-block.math-error), .md :global(.math-block.math-pending) { overflow-wrap: anywhere; }
 	.md :global(.katex) { font-size: 1.05em; }
 	.md :global(.math-inline) { display: inline-block; max-width: 100%; overflow-x: auto; overflow-y: hidden; vertical-align: middle; }
 	.md :global(.math-copy) { position: absolute; right: 6px; top: 6px; height: 24px; font-size: 11.5px; color: #66666b; opacity: 0; }

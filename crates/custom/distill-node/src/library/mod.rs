@@ -4,6 +4,8 @@
 //! One snapshot is deliberately simple for Phase 1; no PDF bytes are stored here.
 mod arxiv_metadata;
 pub mod chat_adapter;
+mod crossref;
+mod openalex;
 pub mod references;
 mod routes;
 mod store;

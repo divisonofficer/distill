@@ -12,6 +12,11 @@ test('sanitized math, code, citations and interactive controls', async (t) => {
   const { renderMarkdown } = await vite.ssrLoadModule('/src/lib/markdown.ts');
   const { markdownControls } = await vite.ssrLoadModule('/src/lib/markdown-controls.ts');
   const render = (src, citations = []) => { const root = document.createElement('div'); root.innerHTML = renderMarkdown(src, citations); document.body.replaceChildren(root); return root; };
+  await t.test('verified PDF links distinguish page-only from text evidence', () => {
+   const root = document.createElement('div');
+   root.innerHTML = renderMarkdown('[[POSTUDIO_PAGE_LINK_1]]\n\n[[POSTUDIO_PAGE_LINK_2]]\n\n[[POSTUDIO_PAGE_LINK_3]]', [], undefined, [{page:3,quote:'Exact quote'},{page:8,quote:null}]);
+   assert.deepEqual([...root.querySelectorAll('button')].map(b => b.getAttribute('aria-label')), ['PDF 3쪽 근거','PDF 8쪽 참조']);
+  });
   await t.test('all four math delimiters render locally and retain layout', () => {
    for (const src of ['$2x$', '$x^2$', '\\(x^2\\)', '$$\\frac{a}{b}$$', '\\[\\sqrt{x}\\]']) {
     const root = render(src); assert.ok(root.querySelector('.katex'), src); assert.equal(root.querySelector('.math-error'), null);

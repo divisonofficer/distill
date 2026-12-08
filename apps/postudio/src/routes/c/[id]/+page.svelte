@@ -64,9 +64,12 @@ import type { TextFileIn } from '$lib/types';
 import HistorySkeleton from '$lib/components/HistorySkeleton.svelte';
 import Markdown from '$lib/components/Markdown.svelte';
 import ChatToolActivity from '$lib/components/ChatToolActivity.svelte';
-import { splitChatActivity } from '$lib/chat-activity';
-import { chatPaperAttachment, selectedPaperEvidence, splitPaperEvidence } from '$lib/library/chat-paper-context';
-import { chatReader, showChatPaper, showPaperEvidence } from '$lib/library/chat-reader';
+import { splitChatActivity, splitLiveChatProgress } from '$lib/chat-activity';
+import ChatPaperReference from '$lib/components/library/reader/ChatPaperReference.svelte';
+import PaperReferenceScope from '$lib/components/library/reader/PaperReferenceScope.svelte';
+import { chatPaperAttachment, selectedPaperEvidence, splitChatAttachments, splitBodyEvidence, splitPageEvidence, splitPaperEvidence, withInlinePaperEvidence } from '$lib/library/chat-paper-context';
+import ChatResources from '$lib/components/library/ChatResources.svelte';
+import { chatReader, chatSection, readerEvidence, showBodyEvidence, showChatPaperReference, showPageEvidence, showPaperEvidence } from '$lib/library/chat-reader';
 import ModelSelect from '$lib/components/ModelSelect.svelte';
 import SpeechDictation from '$lib/components/SpeechDictation.svelte';
 import { appendDictationText, stopActiveSpeechDictation } from '$lib/speech-dictation.js';
@@ -76,11 +79,11 @@ let activeChatId = $state<string>(page.params.id ?? '');
 let history = $state.raw<ChatHistory | null>(null);
 let selectedLeafId = $state('');
 let draft = $state('');
-const activePaper = $derived($chatReader.paper);
+const activePaper = $derived($chatReader.resource ? null : $chatReader.paper);
 const paperContext = $derived($chatReader.excludedChat !== activeChatId);
 const paperSelection = $derived($chatReader.selection?.chatId === activeChatId ? $chatReader.selection.anchor : null);
 function openChatPaper(source: { title: string }, arxivId: string) {
- showChatPaper({ arxivId, title: source.title });
+ showChatPaperReference({ arxivId, title: source.title });
 }
 function togglePaperContext() {
  chatReader.update(state => ({ ...state, excludedChat: paperContext ? activeChatId : null, selection: paperContext ? null : state.selection }));
@@ -985,6 +988,14 @@ ui.drawerOpen = true;
 </details>
 </div>
 </header>
+<nav aria-label="채팅 화면" class="flex shrink-0 gap-3 border-b border-neutral-200 px-4 text-sm dark:border-neutral-800 sm:px-6">
+ <button type="button" class="chat-section-tab" aria-pressed={$chatSection === 'chat'} onclick={() => chatSection.set('chat')}>대화</button>
+ <button type="button" class="chat-section-tab" aria-pressed={$chatSection === 'resources'} onclick={() => chatSection.set('resources')}>리소스</button>
+</nav>
+{#if $chatSection === 'resources'}
+ <ChatResources messages={history?.messages ?? []} older={hasOlderMessages} loading={olderLoading} onolder={loadOlderHistory} />
+{/if}
+<div class={['min-h-0 min-w-0 flex-1 flex-col', $chatSection === 'chat' ? 'flex' : 'hidden']}>
 {#if offline || (connectionNotice && connectionFailures > 0)}
 <div role={connectionFailures >= 5 ? 'alert' : 'status'} class={['flex min-h-10 flex-wrap items-center gap-2 border-b px-4 py-2 text-[13px]', offline ? 'border-neutral-200 bg-neutral-100 text-neutral-700 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200' : connectionFailures >= 5 ? 'border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100' : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100']}>
 <span class="min-w-0 flex-1"><b>{offline ? '인터넷에 연결되어 있지 않아요' : connectionFailures >= 5 ? '서버의 대화 기록에 연결할 수 없어요' : '대화 기록 연결을 확인하고 있어요'}</b> · {offline ? '연결되면 기록만 다시 확인해요.' : checkingConnection ? '기록 확인 중…' : retrySeconds > 0 ? `${retrySeconds}초 뒤 기록을 다시 확인해요.` : `${connectionFailures}번 확인하지 못했어요.`} 입력한 메시지는 자동 전송하지 않아요. 서버 작업은 계속될 수 있어요.</span>
@@ -1050,8 +1061,21 @@ ui.drawerOpen = true;
 {@const operation = $chatOperationStore[chatOperationKey(activeChatId, message.messageId)]}
 {@const hasAssistant = children.some((child) => child.role === 'assistant')}
 {@const activity = message.role === 'assistant' ? splitChatActivity(message.text) : null}
-{@const evidenceBody = activity ? splitPaperEvidence(activity.text) : null}
-{@const evidence = evidenceBody?.used ? selectedPaperEvidence(history.messages.find(item => item.role === 'user' && item.messageId === message.parentId)?.textFiles ?? []) : null}
+{@const pageEvidence = activity ? splitPageEvidence(activity.text) : null}
+{@const bodyEvidence = pageEvidence ? splitBodyEvidence(pageEvidence.body) : null}
+{@const evidenceBody = bodyEvidence ? splitPaperEvidence(bodyEvidence.body) : null}
+{@const passage = activity ? selectedPaperEvidence(history.messages.find(item => item.role === 'user' && item.messageId === message.parentId)?.textFiles ?? []) : null}
+{@const evidence = evidenceBody?.used ? passage : null}
+{@const quotes = bodyEvidence?.quotes.filter(quote => !evidence || evidence.arxivId !== quote.arxivId || evidence.quote.replace(/\s+/g,' ').trim() !== quote.quote) ?? []}
+{@const savedAttachments = splitChatAttachments(message.textFiles)}
+{#snippet savedFiles()}
+ {#if savedAttachments.papers.length}
+  <div class="flex min-w-0 flex-col items-end gap-1.5">
+   {#each savedAttachments.papers as paper}<ChatPaperReference {paper} onopen={() => paper.evidence ? showPaperEvidence(paper.evidence, message.messageId, 'selection') : showChatPaperReference(paper)} />{/each}
+  </div>
+ {/if}
+ {#if savedAttachments.attachments.length}<AttachmentPreview items={savedAttachments.attachments.map((attachment, fileIndex) => ({ key: `${message.messageId}-${fileIndex}`, attachment: { kind: 'text', ...attachment } }))} />{/if}
+{/snippet}
 <article class={['group relative max-w-full py-0', message.role === 'user' ? 'ml-auto w-full' : 'mr-auto w-full pl-11 text-neutral-900 dark:text-neutral-100', enteringMessageId === message.messageId && 'chat-message-enter']}>
 {#if message.role === 'assistant'}<span aria-hidden="true" class="absolute left-0 top-1 flex size-8 items-center justify-center rounded-full border border-neutral-200 text-sm">✦</span>{/if}
 {#if message.role === 'assistant'}
@@ -1061,18 +1085,19 @@ ui.drawerOpen = true;
 <form class="flex flex-col gap-3 rounded-[14px] border border-[#2b59c3] bg-[#f8faff] p-4 dark:border-[#7395e8] dark:bg-[#151b2a]" onsubmit={(event) => { event.preventDefault(); void saveMessage(false); }}>
 <label for="chat-edit-text" class="text-xs font-medium text-[#2b59c3] dark:text-[#9db5ff]">내 메시지 수정</label>
 <textarea id="chat-edit-text" aria-label="메시지 수정" value={draft} oninput={updateDraft} onkeydown={onInlineEditKeydown} disabled={saving || selectedParentMissing} rows="3" class="w-full resize-y border-0 bg-transparent p-0 text-[15.5px] leading-[1.6] outline-none focus-visible:ring-0 disabled:opacity-60"></textarea>
-{#if message.textFiles.length}<AttachmentPreview items={message.textFiles.map((attachment, fileIndex) => ({ key: `${message.messageId}-${fileIndex}`, attachment: { kind: 'text', ...attachment } }))} />{/if}<p class="text-xs text-neutral-600 dark:text-neutral-300">수정한 내용은 원본을 바꾸지 않고 새 분기로 저장됩니다.</p>
+{@render savedFiles()}<p class="text-xs text-neutral-600 dark:text-neutral-300">수정한 내용은 원본을 바꾸지 않고 새 분기로 저장됩니다.</p>
 {#if saveError}<p role="alert" class="text-sm text-red-700 dark:text-red-300">{saveError}</p>{/if}
 <div class="flex justify-end gap-2"><button type="button" class="h-9 min-h-9 rounded-lg px-3 text-sm hover:bg-neutral-100 disabled:opacity-50 dark:hover:bg-neutral-800" disabled={saving} onclick={cancelInlineEdit}>취소</button><button type="submit" class="h-9 min-h-9 rounded-lg bg-[#2b59c3] px-4 text-sm font-medium text-white disabled:opacity-40 dark:bg-[#7395e8] dark:text-[#101522]" disabled={saving || selectedParentMissing || readingFiles || (!draft.trim() && !(history.messages.find((m) => m.messageId === message.messageId)?.textFiles.length))}>{saving ? '저장 중…' : '새 분기로 저장'}</button></div>
 </form>
 {:else}
 {#if activity?.calls.length}<ChatToolActivity calls={activity.calls} sources={activity.sources} onopenpaper={openChatPaper} />{/if}
-<div class={message.role === 'user' ? "ml-auto w-fit max-w-[80%] rounded-[20px] bg-[#f0f0f2] px-[18px] py-[11px] text-[15.5px] leading-[1.65] text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "break-words text-[15.5px] leading-[1.75]"}><Markdown text={evidenceBody?.body ?? message.text} lineHeight="inherit" citations={activity?.sources} oncitation={(number) => jumpToCitation(message.messageId, number)} />
-{#if evidence}<div class="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs dark:border-amber-900 dark:bg-amber-950/50"><p class="font-semibold text-amber-900 dark:text-amber-200">본문 근거</p><button type="button" class="mt-1 inline-flex max-w-full flex-wrap items-baseline gap-1 rounded-lg text-left hover:underline focus-visible:outline-2 focus-visible:outline-amber-700" onclick={() => showPaperEvidence(evidence, message.messageId)}><span class="shrink-0 rounded-full bg-amber-200 px-2 text-amber-950">PDF {evidence.page}쪽 ↗</span><q class="break-words italic">{evidence.quote.slice(0, 220)}{evidence.quote.length > 220 ? '…' : ''}</q></button></div>{/if}
+<div id={evidence || quotes.length || pageEvidence?.pages.length ? `paper-evidence-answer-${message.messageId}` : undefined} class={message.role === 'user' ? "ml-auto w-fit max-w-[80%] rounded-[20px] bg-[#f0f0f2] px-[18px] py-[11px] text-[15.5px] leading-[1.65] text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "break-words text-[15.5px] leading-[1.75]"}>
+{#if passage || quotes.length}<PaperReferenceScope {passage} cited={!!evidence} {quotes} active={$readerEvidence?.messageId === message.messageId} onshow={() => {if (passage) showPaperEvidence(passage, message.messageId, evidence ? 'evidence' : 'selection');}} onshowquote={(quote, number) => showBodyEvidence(quote,message.messageId,number)} onhide={() => readerEvidence.set(null)} />{/if}
+<Markdown text={evidence && bodyEvidence ? withInlinePaperEvidence(bodyEvidence.body) : (evidenceBody?.body ?? message.text)} lineHeight="inherit" citations={activity?.sources} oncitation={(number) => jumpToCitation(message.messageId, number)} pageCitations={pageEvidence?.pages} onpagecitation={(number) => {const item = pageEvidence?.pages[number-1]; if (item) showPageEvidence(item,message.messageId,number);}} evidencePage={evidence?.page} onevidence={evidence ? () => showPaperEvidence(evidence, message.messageId) : undefined} />
 </div>
 {#if activity?.sources.length}<ChatToolActivity calls={activity.calls} sources={activity.sources} showSources onopenpaper={openChatPaper} sourceScope={message.messageId} highlighted={highlightedCitation?.messageId === message.messageId ? highlightedCitation.number : 0} />{/if}
 {/if}
-{#if message.textFiles.length}<AttachmentPreview items={message.textFiles.map((attachment, fileIndex) => ({ key: `${message.messageId}-${fileIndex}`, attachment: { kind: 'text', ...attachment } }))} />{/if}
+{@render savedFiles()}
 {#if message.role === 'user'}
 {#if operation?.status === 'observing'}
 <p role="status" class="mt-2 inline-flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300"><span class="pending-dots" aria-hidden="true"><span></span><span></span><span></span></span>앞서 보낸 메시지의 답변을 확인하고 있어요. 다시 보내지 않아도 돼요.</p>
@@ -1124,18 +1149,20 @@ ui.drawerOpen = true;
 <article class="group relative mr-auto w-full max-w-full pl-11 text-neutral-900 dark:text-neutral-100 chat-message-enter" aria-label="AI 응답 생성 중">
 <span aria-hidden="true" class="absolute left-0 top-1 flex size-8 items-center justify-center rounded-full border border-neutral-200 text-sm">✦</span>
 <header class="mb-2 text-[13px] text-neutral-600 dark:text-neutral-300"><span class="font-medium">{operation.modelId}</span></header>
-{#if operation.progress?.text}
-{@const toolActivity = splitChatActivity(operation.progress.text, true)}
-{#if toolActivity.calls.length}
-<ChatToolActivity calls={toolActivity.calls} sources={toolActivity.sources} onopenpaper={openChatPaper} live writing={toolActivity.writing} />
+{#if operation.progress?.status === 'failed'}
+<p role="status" class="mt-2 text-xs text-red-700 dark:text-red-300">응답 생성 실패 · 요청 결과를 확인하고 있어요.</p>
+{:else if operation.progress?.status === 'completed'}
+<p role="status" class="mt-2 text-xs text-neutral-600 dark:text-neutral-300">작성 완료 · 저장된 답변을 확인하고 있어요.</p>
 {:else}
-<div class="break-words text-[15.5px] leading-7" aria-live="polite"><Markdown text={operation.progress.text} />{#if operation.progress.status === 'generating'}<span class="stream-caret" aria-hidden="true"></span>{/if}</div>
+{@const live = splitLiveChatProgress(operation.progress?.text ?? '')}
+{#if live.activity.calls.length}
+<ChatToolActivity calls={live.activity.calls} sources={live.activity.sources} onopenpaper={openChatPaper} live writing={live.activity.writing} />
+{:else if !live.draft.trim()}
+<div role="status" class="mt-2 flex items-center gap-2 text-sm font-medium text-neutral-600 dark:text-neutral-300"><span class="pending-dots" aria-hidden="true"><span></span><span></span><span></span></span>{live.phase === 'pdf' ? '논문 페이지 준비 중' : live.phase === 'writing' ? '답변 작성 중' : '응답 준비 중'}</div>
 {/if}
-{#if operation.progress.status === 'failed'}<p role="status" class="mt-2 text-xs text-red-700 dark:text-red-300">응답 생성 실패 · 요청 결과 확인 중입니다.</p>{:else if operation.progress.status === 'completed'}<p role="status" class="mt-2 text-xs text-neutral-600 dark:text-neutral-300">응답 완료 · 저장된 답변 확인 중입니다.</p>{/if}
-{:else if operation.progress?.status === 'failed'}
-<p role="status" class="mt-2 inline-flex items-center gap-2 text-xs text-red-700 dark:text-red-300">응답 생성 실패 · 요청 결과 확인 중입니다.</p>
-{:else}
-<p role="status" class="mt-2 inline-flex items-center gap-2 text-sm font-semibold text-neutral-700 dark:text-neutral-300"><span aria-hidden="true" class="size-3.5 rounded-full border-2 border-neutral-300 border-t-blue-700 motion-safe:animate-spin"></span>생각 중</p>
+{#if live.draft.trim()}
+<div class="break-words text-[15.5px] leading-7" aria-label="작성 중인 답변"><Markdown text={live.draft} /><span class="stream-caret" aria-hidden="true"></span></div>
+{/if}
 {/if}
 </article>
 {/if}
@@ -1252,8 +1279,11 @@ ui.drawerOpen = true;
 {/if}
 {/if}
 </div>
+</div>
 
 <style>
+.chat-section-tab { min-height:38px; padding:0 3px; border-bottom:2px solid transparent; color:#71717a; }
+.chat-section-tab[aria-pressed=true] { border-color:#2b59c3; color:inherit; font-weight:650; }
 .chat-message-enter { animation: chat-message-enter 0.3s ease both; }
 
 @keyframes chat-message-enter {

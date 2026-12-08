@@ -21,6 +21,7 @@ pub mod interaction;
 pub mod keeper;
 pub mod library;
 mod library_pdf;
+mod library_pdf_context;
 pub mod listen;
 pub mod models;
 pub mod ports;
@@ -126,8 +127,12 @@ pub async fn run(mut cfg: NodeConfig) -> anyhow::Result<()> {
     )?;
     let peer_sync = Some(sync);
     let library_store = library::LibraryStore::open(cfg.state_dir.join("library"))?;
-    let completion: Arc<dyn chats::ChatCompleter> =
-        Arc::new(chats::AcpChatCompleter::new(keeper.clone()).with_library(library_store.clone()));
+    let library_pdf = library_pdf::PdfService::new()?;
+    let completion: Arc<dyn chats::ChatCompleter> = Arc::new(
+        chats::AcpChatCompleter::new(keeper.clone())
+            .with_library(library_store.clone())
+            .with_pdf(library_pdf.clone()),
+    );
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let mut background = tokio::task::JoinSet::new();
     if let Some(sync) = peer_sync.clone() {
@@ -217,7 +222,7 @@ pub async fn run(mut cfg: NodeConfig) -> anyhow::Result<()> {
             gateway,
             connections: Some(connections),
             library: Some(library_store),
-            library_pdf: Some(library_pdf::PdfService::new()?),
+            library_pdf: Some(library_pdf),
         },
     );
     let resolver: untrusted::CwdResolver = {

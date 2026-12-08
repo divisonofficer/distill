@@ -196,6 +196,11 @@ fn token(s: &str) -> Result<()> {
         Ok(())
     }
 }
+/// A canonical arXiv identifier as stored (no `arXiv:` prefix or padding), optionally versioned.
+/// Kept inside the library module so integration tests that include it compile standalone.
+pub fn exact_arxiv_id(id: &str) -> bool {
+    id.len() <= 32 && id.trim() == id && !id.starts_with("arXiv:") && normalize_arxiv_id(id).is_ok()
+}
 pub fn normalize_arxiv_id(input: &str) -> Result<String> {
     let s = input.trim().strip_prefix("arXiv:").unwrap_or(input.trim());
     let base = if let Some((base, version)) = s.rsplit_once('v') {
@@ -274,6 +279,8 @@ struct Event {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Database {
+    #[serde(default)]
+    reader_notes: notes::Notes,
     schema: u32,
     papers: BTreeMap<String, Record>,
     aliases: BTreeMap<String, String>,
@@ -287,6 +294,7 @@ struct Database {
 impl Default for Database {
     fn default() -> Self {
         Self {
+            reader_notes: notes::Notes::default(),
             schema: SCHEMA,
             papers: BTreeMap::new(),
             aliases: BTreeMap::new(),
@@ -297,6 +305,9 @@ impl Default for Database {
         }
     }
 }
+
+#[path = "reader_notes.rs"]
+pub mod notes;
 
 #[derive(Clone)]
 pub struct LibraryStore {
@@ -590,6 +601,22 @@ impl LibraryStore {
             })
         })
     }
+    /// Resolve normalized aliases from the same snapshot without paging through papers.
+    pub(super) fn exact_reference_aliases(
+        &self,
+        doi: Option<&str>,
+        arxiv: Option<&str>,
+    ) -> Result<(Option<PaperSummary>, Option<PaperSummary>)> {
+        self.transaction(false, |db| {
+            let lookup = |id: Option<&str>, prefix: &str| {
+                id.and_then(|id| db.aliases.get(&format!("{prefix}:{id}")))
+                    .and_then(|key| db.papers.get(resolve(db, key)))
+                    .and_then(|record| record.paper.clone())
+            };
+            Ok((lookup(doi, "doi"), lookup(arxiv, "arxiv")))
+        })
+    }
+
     pub fn detail(&self, id: &str) -> Result<PaperDetail> {
         self.transaction(false, |db| {
             let record = db

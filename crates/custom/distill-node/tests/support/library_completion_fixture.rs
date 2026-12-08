@@ -128,7 +128,7 @@ fn main() {
             ..Default::default()
         }).unwrap();
         let request = distill_sampling_types::ConversationRequest { items:vec![distill_sampling_types::ConversationItem::user("Find the fixture paper and check local metadata")], model:Some("fixture-model".into()), ..Default::default() };
-        let failure = chat_completion_loop::run(client,request,Some(chat_tools::ChatTools::configured(Some(bin.clone().into_os_string()),None)),None,Some(cap)).await.unwrap_err();
+        let failure = chat_completion_loop::run(client,request,Some(chat_tools::ChatTools::configured(Some(bin.clone().into_os_string()),None)),None,Some(cap),None).await.unwrap_err();
         assert!(!format!("{failure:?}").contains(&bridge.capability.token));
         assert!(!format!("{failure:?}").contains("deterministic-final-provider-failure"));
         eprintln!("fixture loop returned: {failure:?}");
@@ -147,7 +147,7 @@ fn main() {
         });
         let client = distill_sampler::SamplingClient::new(distill_sampler::SamplerConfig { base_url:url, api_key:Some("fixture-api-key".into()), model:"fixture-model".into(), api_backend:distill_sampler::ApiBackend::ChatCompletions, ..Default::default() }).unwrap();
         let request = distill_sampling_types::ConversationRequest { items:vec![distill_sampling_types::ConversationItem::user("query")], model:Some("fixture-model".into()), ..Default::default() };
-        let failure = chat_completion_loop::run(client,request,Some(chat_tools::ChatTools::configured(Some(bin.into_os_string()),None)),None,None).await.unwrap_err();
+        let failure = chat_completion_loop::run(client,request,Some(chat_tools::ChatTools::configured(Some(bin.into_os_string()),None)),None,None,None).await.unwrap_err();
         assert!(format!("{failure:?}").contains("local library is unavailable"));
         no_cap_provider.join().unwrap();
         assert_eq!(reopened.detail(&paper.paper_id).unwrap().activities.len(),1);
