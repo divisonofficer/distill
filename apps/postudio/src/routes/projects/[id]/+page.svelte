@@ -1,11 +1,20 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import ProjectCalendar from '$lib/components/projects/ProjectCalendar.svelte';
+	import SprintBar from '$lib/components/projects/SprintBar.svelte';
+	import TicketBoard from '$lib/components/projects/TicketBoard.svelte';
+	import TicketDrawer from '$lib/components/projects/TicketDrawer.svelte';
+	import { shortDate, ticketsApi, todayLocal, type Deadline, type Sprint, type Ticket } from '$lib/project-tickets';
 	import { evidenceHref, projectsApi, projectsRevision, rememberProject, type Claim, type Evidence, type Project } from '$lib/projects';
 
 	const id = $derived(page.params.id ?? '');
 	let project = $state.raw<Project | null>(null), loading = $state(true), error = $state('');
-	let tab = $state<'overview' | 'evidence'>('evidence'), view = $state<'claim' | 'paper' | 'none'>('claim'), search = $state('');
+	const TABS = ['overview', 'evidence', 'tickets', 'calendar'] as const;
+	type Tab = (typeof TABS)[number];
+	const urlTab = page.url.searchParams.get('tab');
+	let tab = $state<Tab>(TABS.find((t) => t === urlTab) ?? (page.url.searchParams.get('ticket') ? 'tickets' : 'evidence')), view = $state<'claim' | 'paper' | 'none'>('claim'), search = $state('');
 	let renaming = $state(false), nameDraft = $state(''), questionDraft = $state(''), editingQuestion = $state(false), newClaim = $state(''), addingClaim = $state(false);
 	let notes = $state<Record<string, string>>({}), savingLibrary = $state<string | null>(null), dragOver = $state<string | null>(null);
 	const origin = { reader: '리더', chat: '채팅', library: '서재' } as const;
@@ -95,7 +104,38 @@
 		} catch (cause) { fail(cause, '서재에 추가하지 못했어요.'); }
 		finally { savingLibrary = null; }
 	}
-	onMount(load);
+
+	// ---- tickets and schedule ----
+	const today = todayLocal();
+	let tickets = $state.raw<Ticket[]>([]), sprints = $state.raw<Sprint[]>([]), deadlines = $state.raw<Deadline[]>([]), scheduleError = $state('');
+	const openTicketId = $derived(page.url.searchParams.get('ticket'));
+	const openTicket = $derived(tickets.find((t) => t.id === openTicketId) ?? null);
+	async function loadSchedule() {
+		try {
+			[tickets, sprints, deadlines] = await Promise.all([ticketsApi.list(id), ticketsApi.sprints(id), ticketsApi.deadlines(id)]);
+			scheduleError = '';
+		} catch (cause) { scheduleError = cause instanceof Error ? cause.message : '티켓을 불러오지 못했어요.'; }
+	}
+	function go(next: { tab?: Tab; ticket?: string | null }) {
+		const query = new URLSearchParams(page.url.searchParams);
+		if (next.tab) query.set('tab', next.tab);
+		if (next.ticket === null) query.delete('ticket'); else if (next.ticket) query.set('ticket', next.ticket);
+		void goto(`?${query}`, { replaceState: next.ticket === null, noScroll: true, keepFocus: true });
+	}
+	function setTab(next: Tab) { tab = next; go({ tab: next, ticket: null }); }
+	const upsertTicket = (saved: Ticket) => { tickets = tickets.map((t) => (t.id === saved.id ? saved : t)); };
+	function stepTicket(delta: number) {
+		const at = tickets.findIndex((t) => t.id === openTicketId);
+		if (at >= 0 && tickets.length) go({ ticket: tickets[(at + delta + tickets.length) % tickets.length].id });
+	}
+	const upcoming = $derived.by(() => {
+		const rows = [
+			...tickets.filter((t) => t.due && t.status !== 'done').map((t) => ({ key: t.id, date: t.due!, title: t.title, tag: 'ticket' as const, id: t.id })),
+			...deadlines.filter((d) => d.at.slice(0, 10) >= today).map((d) => ({ key: d.id, date: d.at.slice(0, 10), title: d.name, tag: 'deadline' as const, id: d.id }))
+		].sort((a, b) => (a.date < b.date ? -1 : 1));
+		return rows.slice(0, 5);
+	});
+	onMount(() => { void load(); void loadSchedule(); });
 </script>
 
 <svelte:head><title>{project?.name ?? '연구 프로젝트'} · Postudio</title></svelte:head>
@@ -121,11 +161,14 @@
 				<button type="button" class="flex items-center gap-2 text-left text-sm text-neutral-600 hover:text-neutral-900 dark:text-neutral-300" onclick={() => (editingQuestion = true)} aria-label="연구 질문 편집"><b class="shrink-0 font-semibold text-neutral-700 dark:text-neutral-200">연구 질문</b><span class="min-w-0 truncate">{project.question || '눌러서 연구 질문을 적어 두세요'}</span></button>
 			{/if}
 			<div role="tablist" class="flex gap-0.5 overflow-x-auto">
-				<button type="button" role="tab" aria-selected={tab === 'overview'} class={['h-10 shrink-0 px-3 text-[13.5px] font-semibold', tab === 'overview' ? 'text-neutral-900 shadow-[inset_0_-2px_0_#1a1a1c] dark:text-white dark:shadow-[inset_0_-2px_0_#fff]' : 'text-neutral-500']} onclick={() => (tab = 'overview')}>개요</button>
-				<button type="button" role="tab" aria-selected={tab === 'evidence'} class={['h-10 shrink-0 px-3 text-[13.5px] font-semibold', tab === 'evidence' ? 'text-neutral-900 shadow-[inset_0_-2px_0_#1a1a1c] dark:text-white dark:shadow-[inset_0_-2px_0_#fff]' : 'text-neutral-500']} onclick={() => (tab = 'evidence')}>근거 <small class="ml-1 rounded-full bg-neutral-100 px-1.5 text-[11px] dark:bg-neutral-800">{project.evidence.length}</small></button>
-				{#each ['티켓', '일정', '원고', '실험'] as soon (soon)}<button type="button" role="tab" disabled aria-selected="false" title="준비 중" class="h-10 shrink-0 px-3 text-[13.5px] font-semibold text-neutral-300 dark:text-neutral-600">{soon} <small class="text-[10.5px] font-semibold">준비 중</small></button>{/each}
+				<button type="button" role="tab" aria-selected={tab === 'overview'} class={['h-10 shrink-0 px-3 text-[13.5px] font-semibold', tab === 'overview' ? 'text-neutral-900 shadow-[inset_0_-2px_0_#1a1a1c] dark:text-white dark:shadow-[inset_0_-2px_0_#fff]' : 'text-neutral-500']} onclick={() => setTab('overview')}>개요</button>
+				<button type="button" role="tab" aria-selected={tab === 'evidence'} class={['h-10 shrink-0 px-3 text-[13.5px] font-semibold', tab === 'evidence' ? 'text-neutral-900 shadow-[inset_0_-2px_0_#1a1a1c] dark:text-white dark:shadow-[inset_0_-2px_0_#fff]' : 'text-neutral-500']} onclick={() => setTab('evidence')}>근거 <small class="ml-1 rounded-full bg-neutral-100 px-1.5 text-[11px] dark:bg-neutral-800">{project.evidence.length}</small></button>
+				<button type="button" role="tab" aria-selected={tab === 'tickets'} class={['h-10 shrink-0 px-3 text-[13.5px] font-semibold', tab === 'tickets' ? 'text-neutral-900 shadow-[inset_0_-2px_0_#1a1a1c] dark:text-white dark:shadow-[inset_0_-2px_0_#fff]' : 'text-neutral-500']} onclick={() => setTab('tickets')}>티켓 <small class="ml-0.5 rounded-full bg-neutral-100 px-1.5 text-[11px] text-neutral-500">{tickets.length}</small></button>
+				<button type="button" role="tab" aria-selected={tab === 'calendar'} class={['h-10 shrink-0 px-3 text-[13.5px] font-semibold', tab === 'calendar' ? 'text-neutral-900 shadow-[inset_0_-2px_0_#1a1a1c] dark:text-white dark:shadow-[inset_0_-2px_0_#fff]' : 'text-neutral-500']} onclick={() => setTab('calendar')}>일정</button>
+				{#each ['원고', '실험'] as soon (soon)}<button type="button" role="tab" disabled aria-selected="false" title="준비 중" class="h-10 shrink-0 px-3 text-[13.5px] font-semibold text-neutral-300 dark:text-neutral-600">{soon} <small class="text-[10.5px] font-semibold">준비 중</small></button>{/each}
 			</div>
 		</header>
+		<div class="relative flex min-h-0 flex-1 flex-col">
 		<div class="min-h-0 flex-1 overflow-y-auto p-5">
 			{#if tab === 'overview'}
 				<div class="grid gap-4 lg:grid-cols-[1.3fr_1fr]">
@@ -144,12 +187,25 @@
 						{:else}<button type="button" class="self-start rounded-lg border border-dashed px-3 py-1.5 text-sm text-neutral-600" onclick={() => (addingClaim = true)}>＋ 주장 추가</button>{/if}
 					</section>
 					<section class="flex flex-col gap-2 rounded-2xl border border-neutral-200 p-4 dark:border-neutral-800">
+						<h3 class="flex items-center text-xs font-bold text-neutral-500">다가오는 마감<button type="button" class="ml-auto text-xs font-semibold text-blue-700" onclick={() => setTab('calendar')}>일정 →</button></h3>
+						{#each upcoming as row (row.key)}
+							<p class="flex items-center gap-2 text-[13px]"><b class={['w-12 shrink-0 text-xs', row.date <= today ? 'text-red-700' : 'text-neutral-500']}>{row.date === today ? '오늘' : shortDate(row.date)}</b><span class="min-w-0 flex-1 truncate">{row.title}</span>{#if row.tag === 'deadline'}<span class="rounded-full bg-red-50 px-2 text-[11px] font-bold text-red-700">마감</span>{:else}<button type="button" class="font-mono text-[11px] text-neutral-400 hover:text-blue-700" onclick={() => go({ tab: 'tickets', ticket: row.id })}>{row.id}</button>{/if}</p>
+						{:else}<p class="text-sm text-neutral-500">마감이 있는 티켓이 없어요.</p>{/each}
+					</section>
+					<section class="flex flex-col gap-2 rounded-2xl border border-neutral-200 p-4 dark:border-neutral-800">
 						<h3 class="text-xs font-bold text-neutral-500">최근 활동</h3>
 						{#each [...project.evidence].sort((a, b) => b.addedAtUnixMs - a.addedAtUnixMs).slice(0, 8) as e (e.id)}
 							<p class="flex gap-2 text-[12.5px] text-neutral-600 dark:text-neutral-300"><b class="shrink-0 font-semibold">근거 추가</b><span class="min-w-0 truncate">{shortPaper(e)}{e.page ? ` p.${e.page}` : ''} · {origin[e.origin]}</span><time class="ml-auto shrink-0 text-[11.5px] text-neutral-400">{when(e.addedAtUnixMs)}</time></p>
 						{:else}<p class="text-sm text-neutral-500">아직 활동이 없어요.</p>{/each}
 					</section>
 				</div>
+			{:else if tab === 'tickets'}
+				{#if scheduleError}<p role="alert" class="mb-3 text-sm text-red-700">{scheduleError}</p>{/if}
+				<div class="mb-3"><SprintBar projectId={project.id} {tickets} {sprints} {today} onchange={loadSchedule} /></div>
+				<TicketBoard projectId={project.id} {tickets} {sprints} {today} openId={openTicketId} onopen={(ticketId) => go({ ticket: ticketId })} onupdate={(next) => (tickets = next)} />
+			{:else if tab === 'calendar'}
+				{#if scheduleError}<p role="alert" class="mb-3 text-sm text-red-700">{scheduleError}</p>{/if}
+				<ProjectCalendar projectId={project.id} {tickets} {sprints} {deadlines} {today} onopen={(ticketId) => go({ tab: 'tickets', ticket: ticketId })} onupdate={(next) => (tickets = next)} ondeadlines={(next) => (deadlines = next)} />
 			{:else}
 				<div class="mb-4 flex flex-wrap items-center gap-2">
 					<span class="inline-flex rounded-lg bg-neutral-100 p-0.5 dark:bg-neutral-800" role="group" aria-label="보기">
@@ -197,6 +253,8 @@
 					{/each}
 				</div>
 			{/if}
+		</div>
+		{#if openTicket}<TicketDrawer {project} ticket={openTicket} {sprints} {today} onupdate={upsertTicket} onremove={(removed) => { tickets = tickets.filter((t) => t.id !== removed); go({ ticket: null }); }} onclose={() => go({ ticket: null })} onnav={stepTicket} />{/if}
 		</div>
 	{/if}
 </div>

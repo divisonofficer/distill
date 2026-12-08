@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import AccountSettings from '$lib/components/AccountSettings.svelte';
 import ConnectionSettings from '$lib/components/ConnectionSettings.svelte';
+	import WebSearchSettings from '$lib/components/WebSearchSettings.svelte';
 	import { postJson, getJson } from '$lib/api';
 	import { loadDefaultMode, MODES, MODE_LABEL, saveDefaultMode } from '$lib/prefs';
 	import type { Mode } from '$lib/types';
@@ -158,13 +159,15 @@ function saveFleet() {
 	<h1 class="sr-only">설정</h1>
 	<div class="settings-body flex min-h-0 flex-1">
 		<nav aria-label="설정 메뉴" class="settings-nav">
-			{#each [{ id: 'accounts-h', label: '계정', href: '#accounts-h' }, { id: 'routing-h', label: '모델 라우팅', href: '#routing-h' }, { id: 'push-h', label: '알림', href: '#push-h' }, { id: 'fleet-h', label: '호스트', href: '#fleet-h' }, { id: 'connections-h', label: '연결 및 공유', href: '#connections-h' }, { id: 'mode-h', label: '작업 기본값', href: '#mode-h' }] as item}
+			{#each [{ id: 'accounts-h', label: '계정', href: '#accounts-h' }, { id: 'routing-h', label: '모델 라우팅', href: '#routing-h' }, { id: 'web-search-h', label: '웹 검색', href: '#web-search-h' }, { id: 'push-h', label: '알림', href: '#push-h' }, { id: 'fleet-h', label: '호스트', href: '#fleet-h' }, { id: 'connections-h', label: '연결 및 공유', href: '#connections-h' }, { id: 'mode-h', label: '작업 기본값', href: '#mode-h' }] as item}
 				<a href={item.href} aria-current={page.url.hash === item.href || (!page.url.hash && item.id === 'accounts-h') ? 'location' : undefined}>{item.label}</a>
 			{/each}
 		</nav>
 		<div class="settings-content relative min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
 			<div class="settings-page mx-auto flex w-full max-w-[780px] flex-col gap-[18px] px-5 py-6 md:px-7 md:py-7">
 	<AccountSettings />
+
+	<WebSearchSettings />
 
 	<section id="push-h" class="settings-card flex flex-col gap-3" aria-labelledby="push-title">
 		<h2 id="push-title" class="text-[22px] font-semibold tracking-tight">알림</h2>

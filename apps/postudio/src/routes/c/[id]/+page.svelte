@@ -66,6 +66,7 @@ import Markdown from '$lib/components/Markdown.svelte';
 import StreamingMarkdown from '$lib/components/StreamingMarkdown.svelte';
 import ProjectProposals from '$lib/components/projects/ProjectProposals.svelte';
 import { splitProjectProposals } from '$lib/project-proposals';
+import { flushChatLink } from '$lib/project-tickets';
 import ChatToolActivity from '$lib/components/ChatToolActivity.svelte';
 import { splitChatActivity, splitLiveChatProgress } from '$lib/chat-activity';
 import ChatPaperReference from '$lib/components/library/reader/ChatPaperReference.svelte';
@@ -783,6 +784,8 @@ try {
 let saved: ChatMessage;
 try {
 saved = parseSavedMessage(await postJson<unknown>(`/api/chats/${encodeURIComponent(id)}/messages`, { text, parentId, ...(originalFiles.length ? { textFiles: originalFiles } : {}) }));
+// A chat started from a ticket is bound to its project and ticket when the first message is sent.
+void flushChatLink(id);
 } catch (cause) {
 const detail = cause instanceof Error ? cause.message : '알 수 없는 오류';
 updateChatOperation(id, null, { status: 'save-failed', error: detail });

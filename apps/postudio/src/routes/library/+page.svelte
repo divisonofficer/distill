@@ -10,6 +10,8 @@
  import type { PaperSelectionAnchor, ReaderLocation } from '$lib/components/library/reader/reader-state';
  import { pushReader, backReader, navigationSnapshot, readNavigation, type ReaderFrame } from '$lib/library/reference-navigation';
  import { fixtureLibraryClient } from '$lib/library/fixture';
+ import { findIdentifiers, hasIdentifier, type PdfIdentifier } from '$lib/library/pdf-identify';
+ import { readPdfPages } from '$lib/chat-attachments';
  import { closeChatPaper, showChatPaper, trackChatPaper } from '$lib/library/chat-reader';
  let frames = $state.raw<ReaderFrame[]>([]);
  const openedPaper = $derived(frames.at(-1)?.paper ?? null);
@@ -46,6 +48,47 @@
   try { await uploadPaperPdf(paper.paperId, file); if (openedPaper?.paperId === paper.paperId) uploadedFor = paper.paperId; }
   catch (error) { uploadError = error instanceof Error ? error.message : 'PDF를 올리지 못했어요.'; }
   finally { uploadBusy = false; }
+ }
+ // Dropping a PDF adds it to the library: its arXiv ID or DOI is read from the first pages.
+ let dropActive = $state(false), dropDepth = 0, dropNotice = $state(''), dropError = $state(''), dropBusy = $state(false);
+ let needsId = $state<File | null>(null), typedId = $state('');
+ const draggingFiles = (event: DragEvent) => [...(event.dataTransfer?.types ?? [])].includes('Files');
+ function dragEnter(event: DragEvent) { if (fixture || !draggingFiles(event)) return; event.preventDefault(); dropDepth++; dropActive = true; }
+ function dragOver(event: DragEvent) { if (fixture || !draggingFiles(event)) return; event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'; }
+ function dragLeave() { dropDepth = Math.max(0, dropDepth - 1); if (!dropDepth) dropActive = false; }
+ async function dropFiles(event: DragEvent) {
+  if (fixture || !draggingFiles(event)) return;
+  event.preventDefault(); dropDepth = 0; dropActive = false;
+  const files = [...(event.dataTransfer?.files ?? [])];
+  const pdfs = files.filter((file) => file.type === 'application/pdf' || /\.pdf$/i.test(file.name));
+  if (!pdfs.length) { dropError = 'PDF 파일만 서재에 추가할 수 있어요.'; return; }
+  dropError = ''; needsId = null;
+  for (const file of pdfs.slice(0, 5)) { if (!(await addPdf(file))) break; }
+ }
+ async function identify(file: File): Promise<PdfIdentifier> {
+  try { const { pages } = await readPdfPages(file, 24_000); return findIdentifiers(pages.slice(0, 3).join('\n')); } catch { return {}; }
+ }
+ /** Returns false when the owner must type an identifier first (the rest of the drop waits). */
+ async function addPdf(file: File, known?: PdfIdentifier): Promise<boolean> {
+  dropBusy = true; dropError = ''; dropNotice = `${file.name} 확인하는 중…`;
+  try {
+   const id = known ?? await identify(file);
+   if (!hasIdentifier(id)) { needsId = file; typedId = ''; dropNotice = ''; return false; }
+   const saved = await fetch('/api/library/references/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(id.arxivId ? { arxivId: id.arxivId } : { doi: id.doi }) });
+   if (!saved.ok) throw new Error(id.doi ? 'DOI로 논문 정보를 찾지 못했어요. 인터넷 연결이나 DOI를 확인해 주세요.' : '논문을 서재에 추가하지 못했어요.');
+   const { paperId, arxivId } = await saved.json() as { paperId: string; arxivId: string | null };
+   if (!arxivId) await uploadPaperPdf(paperId, file);
+   await openReference(paperId);
+   dropNotice = arxivId ? '서재에 추가했어요. arXiv 원문으로 열었어요.' : '서재에 추가하고, 올린 PDF를 이 기기에 저장했어요.';
+   return true;
+  } catch (error) { dropNotice = ''; dropError = error instanceof Error ? error.message : 'PDF를 추가하지 못했어요.'; return true; }
+  finally { dropBusy = false; }
+ }
+ async function submitTypedId() {
+  const file = needsId, id = findIdentifiers(typedId, true);
+  if (!file) return;
+  if (!hasIdentifier(id)) { dropError = 'DOI(10.…) 또는 arXiv ID(2607.09329)를 입력해 주세요.'; return; }
+  needsId = null; await addPdf(file, id);
  }
  async function removePdf(paper: PaperSummary) {
   uploadBusy = true; uploadError = '';
@@ -123,7 +166,9 @@
  });
 </script>
 
+<svelte:window ondragenter={dragEnter} ondragover={dragOver} ondragleave={dragLeave} ondrop={dropFiles} />
 <svelte:head><title>논문 서재 · Postudio</title></svelte:head>
+{#if dropActive}<div class="pointer-events-none fixed inset-3 z-50 flex items-center justify-center rounded-2xl border-2 border-dashed border-blue-500 bg-blue-50/80 text-lg font-semibold text-blue-900 dark:bg-blue-950/70 dark:text-blue-100" aria-hidden="true">PDF를 놓으면 서재에 추가돼요</div>{/if}
 <div class="flex min-h-0 min-w-0 flex-1 flex-col">
  {#if openedPaper}
   <nav aria-label="논문 뷰어 이동" class="flex flex-wrap items-center gap-2 border-b border-neutral-200 px-3 py-1 dark:border-neutral-800">
@@ -138,6 +183,20 @@
  {/if}
  {#if opening && !openedPaper}<p role="status" class="p-3">논문을 여는 중이에요.</p>{/if}
  {#if openError}<p role="alert" class="p-3">{openError}</p>{/if}
+ {#if dropNotice || dropError || needsId}
+  <div class="border-b border-neutral-200 px-3 py-2 text-sm dark:border-neutral-800" role="status">
+   {#if dropNotice}<p>{dropNotice}</p>{/if}
+   {#if dropError}<p role="alert" class="text-red-700">{dropError}</p>{/if}
+   {#if needsId}
+    <form class="mt-1 flex flex-wrap items-center gap-2" onsubmit={(event) => { event.preventDefault(); void submitTypedId(); }}>
+     <span class="min-w-0 truncate">‘{needsId.name}’에서 DOI나 arXiv ID를 찾지 못했어요. 직접 입력해 주세요:</span>
+     <input bind:value={typedId} aria-label="DOI 또는 arXiv ID" placeholder="10.1109/… 또는 2607.09329" class="min-h-9 min-w-56 flex-1 rounded border px-2" />
+     <button type="submit" disabled={dropBusy} class="min-h-9 rounded border px-3 font-semibold disabled:opacity-40">추가</button>
+     <button type="button" class="min-h-9 rounded px-2" onclick={() => { needsId = null; dropError = ''; }}>취소</button>
+    </form>
+   {/if}
+  </div>
+ {/if}
  <div class="flex min-h-0 min-w-0 flex-1">
   <div class={['min-h-0 min-w-0 flex-1 overflow-y-auto', openedPaper && mobilePanel === 'paper' && 'hidden lg:block']}>
    {#if selection}
