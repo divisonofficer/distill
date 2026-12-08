@@ -22,6 +22,9 @@ const MAX_NAME: usize = 120;
 const MAX_TITLE: usize = 500;
 const MAX_QUOTE: usize = 4000;
 const MAX_NOTE: usize = 2000;
+const MAX_QUESTION: usize = 500;
+const MAX_CLAIMS: usize = 50;
+const MAX_CLAIM_TITLE: usize = 200;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -66,7 +69,26 @@ pub struct Evidence {
     pub chat_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_id: Option<String>,
     pub added_at_unix_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    #[default]
+    Active,
+    Archived,
+}
+
+/// A named group of evidence ("what we claim"); evidence without one is unsorted.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Claim {
+    pub id: String,
+    pub title: String,
+    pub order: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -76,6 +98,14 @@ pub struct Project {
     pub name: String,
     pub created_at_unix_ms: u64,
     pub updated_at_unix_ms: u64,
+    #[serde(default)]
+    pub last_used_at_unix_ms: u64,
+    #[serde(default)]
+    pub question: String,
+    #[serde(default)]
+    pub status: Status,
+    #[serde(default)]
+    pub claims: Vec<Claim>,
     #[serde(default)]
     pub evidence: Vec<Evidence>,
 }
@@ -101,6 +131,7 @@ struct EvidenceInput {
     origin: Origin,
     chat_id: Option<String>,
     message_id: Option<String>,
+    claim_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -110,8 +141,38 @@ struct NameInput {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NoteInput {
-    note: Option<String>,
+struct TitleInput {
+    title: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectPatch {
+    name: Option<String>,
+    question: Option<String>,
+    status: Option<Status>,
+}
+/// Absent = leave alone; `null` = clear; value = set.
+fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Some(Option::deserialize(d)?))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EvidencePatch {
+    #[serde(default, deserialize_with = "double_option")]
+    note: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    claim_id: Option<Option<String>>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ByPaper {
+    arxiv_id: Option<String>,
+    doi: Option<String>,
+    paper_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -119,8 +180,19 @@ struct NoteInput {
 struct Summary {
     id: String,
     name: String,
+    question: String,
+    status: Status,
     evidence_count: usize,
+    claim_count: usize,
     updated_at_unix_ms: u64,
+    last_used_at_unix_ms: u64,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaperProject {
+    project_id: String,
+    name: String,
+    evidence_count: usize,
 }
 
 #[derive(Clone)]
@@ -138,6 +210,15 @@ pub fn router(library: LibraryStore, dir: PathBuf) -> Router {
             "/api/projects",
             get(list_projects).post(create_project).layer(DefaultBodyLimit::max(2 * 1024)),
         )
+        .route("/api/projects/by-paper", get(by_paper))
+        .route(
+            "/api/projects/{id}/claims",
+            axum::routing::post(add_claim).layer(DefaultBodyLimit::max(2 * 1024)),
+        )
+        .route(
+            "/api/projects/{id}/claims/{claim_id}",
+            axum::routing::put(rename_claim).delete(delete_claim).layer(DefaultBodyLimit::max(2 * 1024)),
+        )
         .route(
             "/api/projects/{id}",
             get(get_project)
@@ -151,7 +232,7 @@ pub fn router(library: LibraryStore, dir: PathBuf) -> Router {
         )
         .route(
             "/api/projects/{id}/evidence/{evidence_id}",
-            axum::routing::put(set_note)
+            axum::routing::put(patch_evidence)
                 .delete(delete_evidence)
                 .layer(DefaultBodyLimit::max(8 * 1024)),
         )
@@ -229,6 +310,11 @@ fn evidence_from(input: EvidenceInput, id: String, now: u64) -> Result<Evidence,
         origin: input.origin,
         chat_id: input.chat_id,
         message_id: input.message_id,
+        claim_id: match input.claim_id {
+            Some(id) if valid_id(&id) => Some(id),
+            Some(_) => return Err("invalid_claim"),
+            None => None,
+        },
         added_at_unix_ms: now,
     })
 }
@@ -255,9 +341,82 @@ fn add_to(project: &mut Project, evidence: Evidence) -> Result<(Evidence, bool),
     if project.evidence.len() >= MAX_EVIDENCE {
         return Err("evidence_limit");
     }
+    if evidence.claim_id.as_ref().is_some_and(|id| !project.claims.iter().any(|c| &c.id == id)) {
+        return Err("claim_not_found");
+    }
     project.updated_at_unix_ms = evidence.added_at_unix_ms;
     project.evidence.push(evidence.clone());
     Ok((evidence, true))
+}
+
+
+fn apply_patch(project: &mut Project, patch: ProjectPatch, now: u64) -> Result<(), &'static str> {
+    if patch.name.is_none() && patch.question.is_none() && patch.status.is_none() {
+        return Err("invalid_patch");
+    }
+    if let Some(name) = patch.name {
+        project.name = clean_name(&name)?;
+    }
+    if let Some(question) = patch.question {
+        let trimmed = question.trim();
+        if trimmed.chars().count() > MAX_QUESTION {
+            return Err("invalid_question");
+        }
+        project.question = trimmed.to_owned();
+    }
+    if let Some(status) = patch.status {
+        project.status = status;
+    }
+    project.updated_at_unix_ms = now;
+    Ok(())
+}
+
+fn add_claim_to(project: &mut Project, id: String, title: &str, now: u64) -> Result<Claim, &'static str> {
+    let title = clean(title, MAX_CLAIM_TITLE).ok_or("invalid_claim")?;
+    if project.claims.len() >= MAX_CLAIMS {
+        return Err("claim_limit");
+    }
+    let order = project.claims.iter().map(|c| c.order).max().map_or(0, |o| o + 1);
+    let claim = Claim { id, title, order };
+    project.claims.push(claim.clone());
+    project.updated_at_unix_ms = now;
+    Ok(claim)
+}
+
+/// Deleting a claim keeps its evidence: it becomes unsorted.
+fn remove_claim_from(project: &mut Project, claim_id: &str, now: u64) -> bool {
+    let before = project.claims.len();
+    project.claims.retain(|c| c.id != claim_id);
+    if project.claims.len() == before {
+        return false;
+    }
+    for evidence in project.evidence.iter_mut().filter(|e| e.claim_id.as_deref() == Some(claim_id)) {
+        evidence.claim_id = None;
+    }
+    project.updated_at_unix_ms = now;
+    true
+}
+
+fn patch_evidence_in(project: &mut Project, evidence_id: &str, patch: EvidencePatch, now: u64) -> Result<Evidence, &'static str> {
+    let claim = match &patch.claim_id {
+        Some(Some(id)) if !project.claims.iter().any(|c| &c.id == id) => return Err("claim_not_found"),
+        other => other.clone(),
+    };
+    let note = match patch.note {
+        Some(Some(note)) if !note.trim().is_empty() => Some(Some(clean(&note, MAX_NOTE).ok_or("invalid_note")?)),
+        Some(_) => Some(None),
+        None => None,
+    };
+    let evidence = project.evidence.iter_mut().find(|e| e.id == evidence_id).ok_or("evidence_not_found")?;
+    if let Some(note) = note {
+        evidence.note = note;
+    }
+    if let Some(claim) = claim {
+        evidence.claim_id = claim;
+    }
+    let stored = evidence.clone();
+    project.updated_at_unix_ms = now;
+    Ok(stored)
 }
 
 // ---- storage ------------------------------------------------------------------------------
@@ -390,10 +549,21 @@ async fn list_projects(State(state): State<State_>) -> Response {
         Ok(projects) => projects,
         Err(response) => return response,
     };
-    projects.sort_by(|a, b| b.updated_at_unix_ms.cmp(&a.updated_at_unix_ms).then_with(|| a.id.cmp(&b.id)));
+    projects.sort_by(|a, b| {
+        b.last_used_at_unix_ms.max(b.updated_at_unix_ms).cmp(&a.last_used_at_unix_ms.max(a.updated_at_unix_ms)).then_with(|| a.id.cmp(&b.id))
+    });
     let summaries: Vec<Summary> = projects
         .into_iter()
-        .map(|p| Summary { id: p.id, name: p.name, evidence_count: p.evidence.len(), updated_at_unix_ms: p.updated_at_unix_ms })
+        .map(|p| Summary {
+            evidence_count: p.evidence.len(),
+            claim_count: p.claims.len(),
+            id: p.id,
+            name: p.name,
+            question: p.question,
+            status: p.status,
+            updated_at_unix_ms: p.updated_at_unix_ms,
+            last_used_at_unix_ms: p.last_used_at_unix_ms,
+        })
         .collect();
     Json(summaries).into_response()
 }
@@ -413,7 +583,17 @@ async fn create_project(State(state): State<State_>, Json(input): Json<NameInput
     }
     let Some(id) = new_id() else { return unavailable() };
     let now = now_ms();
-    let project = Project { id, name, created_at_unix_ms: now, updated_at_unix_ms: now, evidence: Vec::new() };
+    let project = Project {
+        id,
+        name,
+        created_at_unix_ms: now,
+        updated_at_unix_ms: now,
+        last_used_at_unix_ms: now,
+        question: String::new(),
+        status: Status::Active,
+        claims: Vec::new(),
+        evidence: Vec::new(),
+    };
     if let Err(response) = state.write(&project).await {
         return response;
     }
@@ -421,23 +601,47 @@ async fn create_project(State(state): State<State_>, Json(input): Json<NameInput
 }
 
 async fn get_project(State(state): State<State_>, Path(id): Path<String>) -> Response {
-    match state.read(&id).await {
-        Ok(project) => Json(project).into_response(),
-        Err(response) => response,
+    let mut project = match state.read(&id).await {
+        Ok(project) => project,
+        Err(response) => return response,
+    };
+    // Papers saved to the library after the evidence was added get their library id on the next read.
+    if project.evidence.iter().any(|e| e.paper.library_paper_id.is_none()) {
+        let mut changed = false;
+        for evidence in project.evidence.iter_mut().filter(|e| e.paper.library_paper_id.is_none()) {
+            if let Some(found) = state.library_id(&evidence.paper).await {
+                evidence.paper.library_paper_id = Some(found);
+                changed = true;
+            }
+        }
+        if changed {
+            let _guard = state.lock.lock().await;
+            // Merge into the freshest copy so a concurrent edit is not overwritten.
+            if let Ok(mut fresh) = state.read(&id).await {
+                for e in fresh.evidence.iter_mut() {
+                    if e.paper.library_paper_id.is_none()
+                        && let Some(done) = project.evidence.iter().find(|x| x.id == e.id)
+                    {
+                        e.paper.library_paper_id = done.paper.library_paper_id.clone();
+                    }
+                }
+                let _ = state.write(&fresh).await;
+                project = fresh;
+            }
+        }
     }
+    Json(project).into_response()
 }
 
-async fn rename_project(State(state): State<State_>, Path(id): Path<String>, Json(input): Json<NameInput>) -> Response {
-    let Ok(name) = clean_name(&input.name) else {
-        return error(StatusCode::BAD_REQUEST, "invalid_name");
-    };
+async fn rename_project(State(state): State<State_>, Path(id): Path<String>, Json(patch): Json<ProjectPatch>) -> Response {
     let _guard = state.lock.lock().await;
     let mut project = match state.read(&id).await {
         Ok(project) => project,
         Err(response) => return response,
     };
-    project.name = name;
-    project.updated_at_unix_ms = now_ms();
+    if let Err(code) = apply_patch(&mut project, patch, now_ms()) {
+        return error(StatusCode::BAD_REQUEST, code);
+    }
     match state.write(&project).await {
         Ok(()) => Json(project).into_response(),
         Err(response) => response,
@@ -458,7 +662,8 @@ async fn delete_project(State(state): State<State_>, Path(id): Path<String>) -> 
 
 async fn add_evidence(State(state): State<State_>, Path(id): Path<String>, Json(input): Json<EvidenceInput>) -> Response {
     let Some(evidence_id) = new_id() else { return unavailable() };
-    let mut evidence = match evidence_from(input, evidence_id, now_ms()) {
+    let now = now_ms();
+    let mut evidence = match evidence_from(input, evidence_id, now) {
         Ok(evidence) => evidence,
         Err(code) => return error(StatusCode::BAD_REQUEST, code),
     };
@@ -470,42 +675,120 @@ async fn add_evidence(State(state): State<State_>, Path(id): Path<String>, Json(
     };
     let (stored, created) = match add_to(&mut project, evidence) {
         Ok(result) => result,
-        Err(code) => return error(StatusCode::CONFLICT, code),
+        Err(code) => return error(if code == "claim_not_found" { StatusCode::NOT_FOUND } else { StatusCode::CONFLICT }, code),
     };
-    if created && let Err(response) = state.write(&project).await {
+    // Picking a project counts as using it, so the picker can offer the last-used one first.
+    project.last_used_at_unix_ms = now;
+    if let Err(response) = state.write(&project).await {
         return response;
     }
     (if created { StatusCode::CREATED } else { StatusCode::OK }, Json(stored)).into_response()
 }
 
-async fn set_note(
+async fn patch_evidence(
     State(state): State<State_>,
     Path((id, evidence_id)): Path<(String, String)>,
-    Json(input): Json<NoteInput>,
+    Json(patch): Json<EvidencePatch>,
 ) -> Response {
-    let note = match input.note.as_deref() {
-        None => None,
-        Some(note) if note.trim().is_empty() => None,
-        Some(note) => match clean(note, MAX_NOTE) {
-            Some(note) => Some(note),
-            None => return error(StatusCode::BAD_REQUEST, "invalid_note"),
-        },
+    let _guard = state.lock.lock().await;
+    let mut project = match state.read(&id).await {
+        Ok(project) => project,
+        Err(response) => return response,
+    };
+    let stored = match patch_evidence_in(&mut project, &evidence_id, patch, now_ms()) {
+        Ok(stored) => stored,
+        Err("evidence_not_found") => return error(StatusCode::NOT_FOUND, "evidence_not_found"),
+        Err(code) => return error(StatusCode::BAD_REQUEST, code),
+    };
+    match state.write(&project).await {
+        Ok(()) => Json(stored).into_response(),
+        Err(response) => response,
+    }
+}
+
+async fn add_claim(State(state): State<State_>, Path(id): Path<String>, Json(input): Json<TitleInput>) -> Response {
+    let _guard = state.lock.lock().await;
+    let mut project = match state.read(&id).await {
+        Ok(project) => project,
+        Err(response) => return response,
+    };
+    let Some(claim_id) = new_id() else { return unavailable() };
+    let claim = match add_claim_to(&mut project, claim_id, &input.title, now_ms()) {
+        Ok(claim) => claim,
+        Err(code) => return error(StatusCode::BAD_REQUEST, code),
+    };
+    match state.write(&project).await {
+        Ok(()) => (StatusCode::CREATED, Json(claim)).into_response(),
+        Err(response) => response,
+    }
+}
+
+async fn rename_claim(
+    State(state): State<State_>,
+    Path((id, claim_id)): Path<(String, String)>,
+    Json(input): Json<TitleInput>,
+) -> Response {
+    let Some(title) = clean(&input.title, MAX_CLAIM_TITLE) else {
+        return error(StatusCode::BAD_REQUEST, "invalid_claim");
     };
     let _guard = state.lock.lock().await;
     let mut project = match state.read(&id).await {
         Ok(project) => project,
         Err(response) => return response,
     };
-    let Some(evidence) = project.evidence.iter_mut().find(|e| e.id == evidence_id) else {
-        return error(StatusCode::NOT_FOUND, "evidence_not_found");
+    let Some(claim) = project.claims.iter_mut().find(|c| c.id == claim_id) else {
+        return error(StatusCode::NOT_FOUND, "claim_not_found");
     };
-    evidence.note = note;
-    let stored = evidence.clone();
+    claim.title = title;
+    let stored = claim.clone();
     project.updated_at_unix_ms = now_ms();
     match state.write(&project).await {
         Ok(()) => Json(stored).into_response(),
         Err(response) => response,
     }
+}
+
+async fn delete_claim(State(state): State<State_>, Path((id, claim_id)): Path<(String, String)>) -> Response {
+    let _guard = state.lock.lock().await;
+    let mut project = match state.read(&id).await {
+        Ok(project) => project,
+        Err(response) => return response,
+    };
+    if !remove_claim_from(&mut project, &claim_id, now_ms()) {
+        return error(StatusCode::NOT_FOUND, "claim_not_found");
+    }
+    match state.write(&project).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(response) => response,
+    }
+}
+
+/// Which projects already hold evidence for this paper (for the "프로젝트: … · 근거 N" chip).
+async fn by_paper(State(state): State<State_>, axum::extract::Query(query): axum::extract::Query<ByPaper>) -> Response {
+    let projects = match state.all().await {
+        Ok(projects) => projects,
+        Err(response) => return response,
+    };
+    let arxiv = query.arxiv_id.as_deref().map(|a| a.split('v').next().unwrap_or(a).to_owned());
+    let doi = query.doi.as_deref().and_then(|d| normalize_doi(d).ok());
+    let mut out = Vec::new();
+    for project in projects.into_iter().filter(|p| p.status == Status::Active) {
+        let count = project
+            .evidence
+            .iter()
+            .filter(|e| {
+                arxiv.as_deref().is_some_and(|a| e.paper.arxiv_id.as_deref().map(|x| x.split('v').next().unwrap_or(x)) == Some(a))
+                    || doi.as_deref().is_some_and(|d| e.paper.doi.as_deref() == Some(d))
+                    || query.paper_id.as_deref().is_some_and(|id| {
+                        e.paper.library_paper_id.as_deref() == Some(id) || e.paper.upload_paper_id.as_deref() == Some(id)
+                    })
+            })
+            .count();
+        if count > 0 {
+            out.push(PaperProject { project_id: project.id, name: project.name, evidence_count: count });
+        }
+    }
+    Json(out).into_response()
 }
 
 async fn delete_evidence(State(state): State<State_>, Path((id, evidence_id)): Path<(String, String)>) -> Response {
@@ -541,10 +824,21 @@ mod tests {
             origin: Origin::Reader,
             chat_id: None,
             message_id: None,
+            claim_id: None,
         }
     }
     fn project() -> Project {
-        Project { id: "0".repeat(32), name: "p".into(), created_at_unix_ms: 1, updated_at_unix_ms: 1, evidence: vec![] }
+        Project {
+            id: "0".repeat(32),
+            name: "p".into(),
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+            last_used_at_unix_ms: 1,
+            question: String::new(),
+            status: Status::Active,
+            claims: vec![],
+            evidence: vec![],
+        }
     }
 
     #[test]
@@ -606,5 +900,46 @@ mod tests {
         assert_eq!(clean_name("  Tactile survey  "), Ok("Tactile survey".to_owned()));
         assert!(clean_name("   ").is_err());
         assert!(clean_name(&"x".repeat(MAX_NAME + 1)).is_err());
+    }
+
+    #[test]
+    fn claims_group_evidence_and_deleting_one_keeps_the_evidence() {
+        let mut project = project();
+        let claim = add_claim_to(&mut project, "a".repeat(32), "  촉각만으로는 어렵다  ", 5).unwrap();
+        assert_eq!(claim.title, "촉각만으로는 어렵다");
+        assert!(add_claim_to(&mut project, "b".repeat(32), "   ", 5).is_err());
+        let mut with_claim = input(Some("2501.12345"), Some(1), Some("q"));
+        with_claim.claim_id = Some("c".repeat(32));
+        let unknown = evidence_from(with_claim, "e".into(), 1).unwrap();
+        assert_eq!(add_to(&mut project, unknown).err(), Some("claim_not_found"));
+        let mut ok = input(Some("2501.12345"), Some(1), Some("q"));
+        ok.claim_id = Some(claim.id.clone());
+        add_to(&mut project, evidence_from(ok, "e1".into(), 1).unwrap()).unwrap();
+        let moved = patch_evidence_in(&mut project, "e1", EvidencePatch { note: Some(Some(" 메모 ".into())), claim_id: Some(None) }, 9).unwrap();
+        assert_eq!((moved.claim_id, moved.note.as_deref()), (None, Some("메모")), "null clears the claim, the note is trimmed");
+        let again = patch_evidence_in(&mut project, "e1", EvidencePatch { note: None, claim_id: Some(Some(claim.id.clone())) }, 9).unwrap();
+        assert_eq!(again.note.as_deref(), Some("메모"), "an absent field is left alone");
+        assert_eq!(patch_evidence_in(&mut project, "e1", EvidencePatch { note: None, claim_id: Some(Some("f".repeat(32))) }, 9).err(), Some("claim_not_found"));
+        assert!(remove_claim_from(&mut project, &claim.id, 11));
+        assert_eq!(project.evidence.len(), 1);
+        assert_eq!(project.evidence[0].claim_id, None);
+        assert!(!remove_claim_from(&mut project, &claim.id, 12));
+    }
+
+    #[test]
+    fn project_patch_needs_a_field_and_bounds_them() {
+        let mut project = project();
+        let none = ProjectPatch { name: None, question: None, status: None };
+        assert_eq!(apply_patch(&mut project, none, 1), Err("invalid_patch"));
+        let q = ProjectPatch { name: None, question: Some("  시각+촉각으로 추정할 수 있을까?  ".into()), status: Some(Status::Archived) };
+        apply_patch(&mut project, q, 7).unwrap();
+        assert_eq!((project.question.as_str(), project.status, project.updated_at_unix_ms), ("시각+촉각으로 추정할 수 있을까?", Status::Archived, 7));
+        let long = ProjectPatch { name: None, question: Some("x".repeat(MAX_QUESTION + 1)), status: None };
+        assert_eq!(apply_patch(&mut project, long, 8), Err("invalid_question"));
+        let blank = ProjectPatch { name: Some("  ".into()), question: None, status: None };
+        assert_eq!(apply_patch(&mut project, blank, 8), Err("invalid_name"));
+        let clear = ProjectPatch { name: None, question: Some(String::new()), status: None };
+        apply_patch(&mut project, clear, 9).unwrap();
+        assert!(project.question.is_empty());
     }
 }
