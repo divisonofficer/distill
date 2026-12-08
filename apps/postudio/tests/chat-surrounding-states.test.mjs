@@ -15,11 +15,28 @@ before(async () => {
 after(async () => vite?.close());
 const file = (name, text = 'hello', size = new TextEncoder().encode(text).byteLength) => ({ name, size, text: async () => text });
 
-test('general chat accepts only TXT/MD and reports each rejected file without reading binaries', async () => {
- const result = await attachments.readChatTextFiles([file('paper.pdf'), file('image.png'), file('notes.MD'), file('data.csv')], []);
- assert.deepEqual(result.files, [{ name: 'notes.MD', text: 'hello' }]);
- for (const name of ['paper.pdf', 'image.png', 'data.csv']) assert.ok(result.error.includes(name));
- assert.match(result.error, /TXT\/MD/);
+test('general chat accepts TXT/MD/PDF and reports each rejected file without reading binaries', async () => {
+ const pdfReader = async () => ({ pages: ['첫 쪽 본문', '둘째 쪽 본문'], pageCount: 2 });
+ const result = await attachments.readChatTextFiles([file('paper.pdf'), file('image.png'), file('notes.MD'), file('data.csv')], [], pdfReader);
+ assert.deepEqual(result.files.map((item) => item.name), ['paper.pdf.txt', 'notes.MD']);
+ assert.match(result.files[0].text, /\[1쪽\]\n첫 쪽 본문\n\n\[2쪽\]\n둘째 쪽 본문/);
+ assert.match(result.files[0].text, /paper\.pdf · 2쪽/);
+ for (const name of ['image.png', 'data.csv']) assert.ok(result.error.includes(name));
+ assert.ok(!result.error.includes('paper.pdf'));
+ assert.match(result.error, /TXT\/MD\/PDF/);
+});
+test('pdf attachments fail explicitly: no text layer, over the text budget, or unreadable', async () => {
+ const scanned = await attachments.readChatTextFiles([file('scan.pdf')], [], async () => ({ pages: ['', '  '], pageCount: 2 }));
+ assert.deepEqual(scanned.files, []);
+ assert.match(scanned.error, /스캔본/);
+ const long = await attachments.readChatTextFiles([file('book.pdf')], [], async () => ({ pages: ['가'.repeat(400000)], pageCount: 300 }));
+ assert.deepEqual(long.files, []);
+ assert.match(long.error, /1 MiB/);
+ assert.match(long.error, /1\/300쪽/);
+ const broken = await attachments.readChatTextFiles([file('bad.pdf')], [], async () => { throw Error('Invalid PDF structure'); });
+ assert.match(broken.error, /bad\.pdf: Invalid PDF structure/);
+ const big = { name: 'huge.pdf', size: 41 * 1024 * 1024, text: async () => '' };
+ assert.match((await attachments.readChatTextFiles([big], [], async () => ({ pages: ['x'], pageCount: 1 }))).error, /40 MiB/);
 });
 test('general chat enforces actual UTF-8 aggregate bytes and count without mutating drafts', async () => {
  const existing = [{ name: 'original.txt', text: '가'.repeat(349525) }];
