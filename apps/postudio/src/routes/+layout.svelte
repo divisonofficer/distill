@@ -5,6 +5,7 @@ import { board } from '$lib/board.svelte';
 import Icon from '$lib/components/Icon.svelte';
 import Sidebar from '$lib/components/Sidebar.svelte';
 import Snackbar from '$lib/components/Snackbar.svelte';
+import ProjectToast from '$lib/components/projects/ProjectToast.svelte';
 import { ui } from '$lib/ui.svelte';
 import { onMount, type Snippet } from 'svelte';
 
@@ -127,6 +128,7 @@ onclick={() => (ui.drawerOpen = true)}
 </div>
 </div>
 <Snackbar />
+<ProjectToast />
 
 <style>
 .shell-sidebar { width: 272px; transform: translateX(-100%); transition: transform 200ms ease, width 200ms ease; }
