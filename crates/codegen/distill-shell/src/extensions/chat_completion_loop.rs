@@ -223,7 +223,8 @@ pub(super) async fn run(
     }
     let answer = chat_body_evidence::validate(&answer, &body_evidence);
     let answer = chat_page_evidence::validate(&answer, pdf.as_ref());
-    let answer = chat_project_actions::validate(&answer, project_context.is_some());
+    let known_projects = project_context.as_deref().map(chat_project_actions::known_projects).unwrap_or_default();
+    let answer = chat_project_actions::validate_with(&answer, project_context.is_some(), &known_projects);
     let mut text = chat_figure_layout::place(&answer, &paper_figures);
     for chart in charts {
         text.push_str(&chart);

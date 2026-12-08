@@ -4,6 +4,7 @@
 //! card and applies it, through the owner-guarded project API, only after the owner confirms.
 //! Receipts the model writes itself are always dropped.
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub(super) const PROPOSAL: &str = "[[POSTUDIO_PROJECT_ACTION ";
 const RECEIPT: &str = "[[POSTUDIO_PROJECT_PROPOSAL_V1 ";
@@ -328,41 +329,168 @@ fn ids_ok(ids: &[String]) -> bool {
     (1..=MAX_IDS).contains(&ids.len()) && ids.iter().all(|id| hex32(id))
 }
 
+/// `(id, name)` of every project the node described in the context, to resolve what the model wrote.
+pub(super) fn known_projects(context: &str) -> Vec<(String, String)> {
+    let unescape = |s: &str| s.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    context
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("<project id=\"")?;
+            let (id, rest) = rest.split_once('"')?;
+            let name = rest.split_once(" name=\"")?.1.split_once('"')?.0;
+            hex32(id).then(|| (id.to_owned(), unescape(name)))
+        })
+        .collect()
+}
+
+/// Models write the owner's words, not enum names: 아이디어, 진행 중, the project's name instead of its id.
+/// Map what is unambiguous; anything else is left for the strict check.
+fn fix_value(value: &mut Value, known: &[(String, String)]) {
+    let Some(obj) = value.as_object_mut() else { return };
+    let op = obj.get("op").and_then(Value::as_str).unwrap_or_default().to_owned();
+    if !op.is_empty() && !obj.contains_key("newProject") {
+        let given = obj.get("project").and_then(Value::as_str).map(str::to_owned);
+        let resolved = match &given {
+            Some(p) if known.iter().any(|(id, _)| id == p) => None,
+            Some(p) => known
+                .iter()
+                .find(|(_, name)| name.trim().to_lowercase() == p.trim().to_lowercase())
+                .map(|(id, _)| id.clone())
+                .or_else(|| (known.len() == 1).then(|| known[0].0.clone())),
+            None => (known.len() == 1).then(|| known[0].0.clone()),
+        };
+        if let Some(id) = resolved {
+            obj.insert("project".into(), Value::String(id));
+        }
+    }
+    let map = |obj: &mut serde_json::Map<String, Value>, key: &str, table: &[(&str, &str)]| {
+        if let Some(Value::String(v)) = obj.get(key) {
+            let v = v.trim().to_lowercase();
+            if let Some((_, to)) = table.iter().find(|(from, _)| *from == v) {
+                obj.insert(key.into(), Value::String((*to).into()));
+            }
+        }
+    };
+    const NOTE_KIND: &[(&str, &str)] = &[("아이디어", "idea"), ("질문", "question"), ("결정", "decision")];
+    const NOTE_STATUS: &[(&str, &str)] = &[("씨앗", "seed"), ("검토 중", "review"), ("검토중", "review"), ("채택", "adopted"), ("보류", "parked"), ("hold", "parked"), ("버림", "dropped"), ("열림", "open"), ("답 찾음", "answered"), ("답찾음", "answered"), ("유효", "active"), ("recorded", "active"), ("기록됨", "active")];
+    const TICKET_KIND: &[(&str, &str)] = &[("읽기", "read"), ("실험", "experiment"), ("분석", "analysis"), ("집필", "write")];
+    const TICKET_STATUS: &[(&str, &str)] = &[("할 일", "todo"), ("할일", "todo"), ("진행 중", "doing"), ("진행중", "doing"), ("검토", "review"), ("완료", "done")];
+    match op.as_str() {
+        "create_note" => {
+            map(obj, "kind", NOTE_KIND);
+            map(obj, "status", NOTE_STATUS);
+        }
+        "update_note" => map(obj, "status", NOTE_STATUS),
+        "create_ticket" => {
+            map(obj, "kind", TICKET_KIND);
+            map(obj, "status", TICKET_STATUS);
+        }
+        "update_ticket" => map(obj, "kind", TICKET_KIND),
+        "move_ticket" => map(obj, "status", TICKET_STATUS),
+        _ => {}
+    }
+}
+
+/// Turns line breaks (and tabs) that sit inside JSON strings into escapes; breaks between tokens stay.
+fn escape_breaks_in_strings(json: &str) -> String {
+    let mut out = String::with_capacity(json.len() + 16);
+    let (mut in_string, mut escaped) = (false, false);
+    for c in json.chars() {
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                '\n' => {
+                    out.push_str("\\n");
+                    continue;
+                }
+                '\r' => continue,
+                '\t' => {
+                    out.push_str("\\t");
+                    continue;
+                }
+                _ => {}
+            }
+        } else if c == '"' {
+            in_string = true;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// One proposal's JSON (without the marker) → an action, or a short reason for the owner and for debugging.
+fn parse_action(raw: &str, known: &[(String, String)]) -> Result<Action, String> {
+    let body = raw.trim_end().strip_suffix("]]").ok_or("끝에 ]] 가 없어요")?;
+    if body.len() > MAX_LINE {
+        return Err("너무 길어요".into());
+    }
+    let short = |e: String| e.chars().take(120).collect::<String>();
+    let mut value: Value = match serde_json::from_str(body) {
+        Ok(value) => value,
+        // A string with real line breaks inside is not JSON; read the breaks as \n.
+        Err(first) => serde_json::from_str(&escape_breaks_in_strings(body)).map_err(|_| format!("JSON 오류: {}", short(first.to_string())))?,
+    };
+    fix_value(&mut value, known);
+    let mut action = Action::deserialize(value).map_err(|e| format!("항목 오류: {}", short(e.to_string())))?;
+    normalize(&mut action);
+    if valid(&action) { Ok(action) } else { Err("값이 허용 범위를 벗어났어요 (프로젝트 id, 제목, 날짜, 종류를 확인)".into()) }
+}
+
 /// Replaces proposal lines with receipts. With `enabled == false` (no project context was given to
 /// the model) every proposal and receipt line is simply removed.
 pub(super) fn validate(answer: &str, enabled: bool) -> String {
+    validate_with(answer, enabled, &[])
+}
+
+pub(super) fn validate_with(answer: &str, enabled: bool, known: &[(String, String)]) -> String {
+    let all: Vec<&str> = answer.lines().collect();
     let mut lines = Vec::new();
     let mut proposals: Vec<Action> = Vec::new();
-    let mut skipped = 0usize;
-    for line in answer.lines() {
+    let mut reasons: Vec<String> = Vec::new();
+    let mut at = 0;
+    while at < all.len() {
+        let line = all[at];
+        at += 1;
         let trimmed = line.trim();
         if trimmed.starts_with(RECEIPT) {
             continue;
         }
-        let Some(raw) = trimmed.strip_prefix(PROPOSAL) else {
+        let Some(first) = trimmed.strip_prefix(PROPOSAL) else {
             lines.push(line);
             continue;
         };
         if !enabled {
             continue;
         }
-        let action = raw
-            .strip_suffix("]]")
-            .filter(|json| json.len() <= MAX_LINE)
-            .and_then(|json| serde_json::from_str::<Action>(json).ok())
-            .map(|mut action| {
-                normalize(&mut action);
-                action
-            })
-            .filter(valid);
-        match action {
-            Some(action) if proposals.len() < MAX_PROPOSALS => proposals.push(action),
-            _ => skipped += 1,
+        // A proposal may run over several lines (a description with real line breaks): collect them
+        // until one closes it. If none does, only the first line is the proposal.
+        let mut raw = first.to_owned();
+        let mut end = at;
+        while !raw.trim_end().ends_with("]]") && end < all.len() && end - at < 200 && raw.len() <= MAX_LINE {
+            let next = all[end].trim();
+            if next.starts_with(PROPOSAL) || next.starts_with(RECEIPT) {
+                break;
+            }
+            raw.push('\n');
+            raw.push_str(all[end]);
+            end += 1;
+        }
+        if raw.trim_end().ends_with("]]") {
+            at = end;
+        } else {
+            raw = first.to_owned();
+        }
+        match parse_action(&raw, known) {
+            Ok(action) if proposals.len() < MAX_PROPOSALS => proposals.push(action),
+            Ok(_) => reasons.push("제안이 너무 많아요".into()),
+            Err(reason) => reasons.push(reason),
         }
     }
     let mut result = lines.join("\n");
-    if skipped > 0 {
-        result.push_str(&format!("\n\n(프로젝트 변경 제안 {skipped}건은 형식이 맞지 않아 제외했어요.)"));
+    if !reasons.is_empty() {
+        result.push_str(&format!("\n\n(프로젝트 변경 제안 {}건은 형식이 맞지 않아 제외했어요 — {}.)", reasons.len(), reasons.iter().take(3).cloned().collect::<Vec<_>>().join("; ")));
     }
     for action in &proposals {
         if let Ok(json) = serde_json::to_string(action) {
@@ -517,5 +645,30 @@ mod tests {
         assert!(validate(&line(&ticket), true).contains(&format!("\"evidence\":[\"{P}\"]")));
         let empty = format!(r#"{{"op":"create_note","project":"{P}","kind":"idea","title":"  "}}"#);
         assert!(!validate(&line(&empty), true).contains(RECEIPT));
+    }
+
+    #[test]
+    fn the_owners_words_names_and_line_breaks_are_understood() {
+        let known = vec![(P.to_owned(), "Tactical inverse rendering".to_owned())];
+        // Korean kind and status, the project's name instead of its id, and a description with real line breaks.
+        let multi = "[[POSTUDIO_PROJECT_ACTION {\"op\":\"create_note\",\"project\":\"Tactical Inverse Rendering\",\"kind\":\"아이디어\",\"status\":\"검토 중\",\"title\":\"그림자 보정\",\n\"body\":\"첫 줄\n둘째 줄\"}]]\n다음 문단";
+        let out = validate_with(&format!("답\n{multi}"), true, &known);
+        assert_eq!(out.matches(RECEIPT).count(), 1, "{out}");
+        assert!(out.starts_with("답\n다음 문단"), "the text after the proposal is kept: {out}");
+        let receipt = out.split(RECEIPT).nth(1).unwrap().strip_suffix("]]").unwrap();
+        assert!(receipt.contains(P) && receipt.contains("\"kind\":\"idea\"") && receipt.contains("\"status\":\"review\""), "{receipt}");
+        // Only one project is known and none is named: that one is meant.
+        let none = format!("[[POSTUDIO_PROJECT_ACTION {{\"op\":\"add_memory\",\"text\":\"Piper 팔\"}}]]");
+        assert!(validate_with(&none, true, &known).contains(RECEIPT));
+        assert!(!validate_with(&none, true, &[]).contains(RECEIPT), "with no known project it stays refused");
+        // A refusal says why.
+        let broken = validate_with("답\n[[POSTUDIO_PROJECT_ACTION {\"op\":\"create_note\",\"title\":}]]", true, &known);
+        assert!(broken.contains("형식이 맞지 않아 제외했어요 — JSON 오류"), "{broken}");
+        let missing = validate_with("[[POSTUDIO_PROJECT_ACTION {\"op\":\"create_note\",\"kind\":\"idea\"}]]", true, &known);
+        assert!(missing.contains("항목 오류"), "{missing}");
+        // A marker without a closing ]] drops only that line, not the answer after it.
+        let open = validate_with("[[POSTUDIO_PROJECT_ACTION {\"op\":\"create_note\"\n본문 문장입니다", true, &known);
+        assert!(open.contains("본문 문장입니다") && open.contains("끝에 ]] 가 없어요"), "{open}");
+        assert_eq!(known_projects("x\n<project id=\"0123456789abcdef0123456789abcdef\" name=\"A &amp; B\" question=\"q\">"), vec![(P.to_owned(), "A & B".to_owned())]);
     }
 }
