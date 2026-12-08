@@ -53,6 +53,21 @@
  let citation = $state.raw<{ target?: number; offset?: number; anchor?: PaperSelectionAnchor; doi?: string; pending: boolean } | null>(null);
  let reviewCitation = $state(false);
  let readerRoot: HTMLElement;
+ let dockOpen = $state(false), paletteOpen = $state(false), modeTip = $state(''), scrolling = $state(false);
+ let tipTimer: ReturnType<typeof setTimeout> | undefined, scrollTimer: ReturnType<typeof setTimeout> | undefined;
+ const DOCK_TOOLS: [Tool, string, string, string][] = [
+  ['select','선택','V','M5 3l14 8-6 2-2 6z'], ['highlight','형광펜','H','M9 11l-5 5v3h3l5-5M9 11l6-6 4 4-6 6M9 11l4 4'],
+  ['pen','펜','P','M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z'], ['erase','지우개','E','M20 20H9L4 15a2 2 0 010-2.8L13.2 3a2 2 0 012.8 0L21 8a2 2 0 010 2.8L12 20M7 11l6 6'],
+  ['note','메모','N','M4 4h16v11l-5 5H4zM15 20v-5h5']
+ ];
+ function showTip(next: Tool) {
+  clearTimeout(tipTimer);
+  modeTip = next === 'select' ? '' : `${toolHints[next]} · Esc로 끝내기`;
+  tipTimer = setTimeout(() => (modeTip = ''), 1800);
+ }
+ function setTool(next: Tool) { dockOpen = true; paletteOpen = false; highlightMenu = null; tool = next; showTip(next); }
+ function closeDock() { clearTimeout(tipTimer); modeTip = ''; paletteOpen = false; tool = 'select'; dockOpen = false; }
+ function dimDock() { scrolling = true; clearTimeout(scrollTimer); scrollTimer = setTimeout(() => (scrolling = false), 350); }
  let tool = $state<Tool>('select'), notesOpen = $state(false), noteBusy = $state(false), noteError = $state('');
  const noteMode = $derived(tool === 'note');
  let highlightColor = $state<string>('yellow'), penColor = $state<string>('black'), penWidth = $state(2);
@@ -68,7 +83,7 @@
  const versionNotes = $derived(notes.filter(({memo}) => memo.fingerprint === pdf?.fingerprints[0]).sort((a,b) => a.memo.page-b.memo.page));
  $effect(() => {
   const id = documentId, abort = new AbortController();
-  notes = []; editingNote = null; tool = 'select'; history = []; future = []; lastSaved = new Map(); highlightMenu = null; noteError = ''; sharingNotes = null; confirmSharing = false; notesOpen = false;
+  notes = []; editingNote = null; tool = 'select'; dockOpen = false; paletteOpen = false; modeTip = ''; history = []; future = []; lastSaved = new Map(); highlightMenu = null; noteError = ''; sharingNotes = null; confirmSharing = false; notesOpen = false;
   let request = 0;
   refreshNotes = async () => {
    const sequence = ++request;
@@ -175,9 +190,13 @@
    return;
   }
   if (event.metaKey || event.ctrlKey || event.altKey) return;
-  if (event.key === 'Escape' && tool !== 'select' && !citation) { tool = 'select'; return; }
+  if (event.key === 'Escape' && !citation) {
+   if (paletteOpen) { paletteOpen = false; return; }
+   if (tool !== 'select') { tool = 'select'; return; }
+   if (dockOpen) { closeDock(); return; }
+  }
   const next = ({ v: 'select', h: 'highlight', p: 'pen', e: 'erase', n: 'note' } as Record<string, Tool>)[event.key.toLowerCase()];
-  if (next && readerRoot.contains(target)) { tool = next; event.preventDefault(); }
+  if (next && readerRoot.contains(target) && !uploaded && (next !== 'select' || dockOpen)) { setTool(next); event.preventDefault(); }
  }
  function editMemo(view: NoteView) { editingNote = view; noteText = view.memo.text; noteError = ''; }
  function placeMemo(event: MouseEvent, number: number) {
@@ -740,23 +759,6 @@
   </div>
   {#if uploaded}
    <span class="upload-note" role="note" title="필기·인용 연결은 arXiv 논문에서만 쓸 수 있어요">올린 PDF · 읽기 전용</span>
-  {:else}
-  <div class="control-group annotation-tools" role="group" aria-label="필기 도구">
-   {#each [['select','선택','V','↖'],['highlight','형광펜','H','▮'],['pen','펜','P','✎'],['erase','지우개','E','⌫'],['note','메모','N','▢']] as [id, label, key, glyph] (id)}
-    <button type="button" disabled={!pdf} aria-pressed={tool === id} title={`${label} (${key})`} aria-label={label} onclick={() => { tool = id as Tool; highlightMenu = null; }}><span aria-hidden="true">{glyph}</span></button>
-   {/each}
-   {#if tool === 'highlight' || tool === 'pen'}
-    <span class="tool-sep" aria-hidden="true"></span>
-    {#each tool === 'highlight' ? HIGHLIGHT_COLORS : PEN_COLORS as color (color)}
-     <button type="button" class="swatch" aria-label={`색 ${color}`} aria-pressed={(tool === 'highlight' ? highlightColor : penColor) === color} style:--swatch={COLOR_VALUES[color]} onclick={() => { if (tool === 'highlight') highlightColor = color; else penColor = color; }}></button>
-    {/each}
-    {#if tool === 'pen'}{#each [1,2,3] as w (w)}<button type="button" class="stroke-width" aria-label={`굵기 ${w}`} aria-pressed={penWidth === w} onclick={() => penWidth = w}><span style:height={`${w + 1}px`}></span></button>{/each}{/if}
-   {/if}
-   <span class="tool-sep" aria-hidden="true"></span>
-   <button type="button" aria-label="실행 취소" title="실행 취소 (⌘Z)" disabled={!history.length} onclick={undo}>↶</button>
-   <button type="button" aria-label="다시 실행" title="다시 실행 (⇧⌘Z)" disabled={!future.length} onclick={redo}>↷</button>
-   <button type="button" class="list-button" aria-expanded={notesOpen} onclick={toggleNotes}>목록 {versionNotes.length || ''}</button>
-  </div>
   {/if}
   <div class="reader-actions">
    {#if bare}
@@ -770,6 +772,7 @@
      {#if onclearEvidence}<button type="button" aria-label="근거 표시 닫기" onclick={onclearEvidence}>×</button>{/if}
     </div>
    {/if}
+   {#if !uploaded}<button type="button" class="list-button" aria-expanded={notesOpen} onclick={toggleNotes}>필기 <b>{versionNotes.length || 0}</b></button>{/if}
    {#if sourceUrl}<button class="icon" type="button" aria-label="논문 정보" title="논문 정보" aria-expanded={infoOpen} onclick={openInfo}>ⓘ</button>{/if}
   </div>
  </nav>
@@ -785,7 +788,43 @@
    <blockquote>{activeEvidence.quote}</blockquote>
   </details>
  {/if}
- {#if toolHints[tool]}<div class="memo-hint" role="status">{toolHints[tool]} · Esc로 선택 모드</div>{/if}
+
+ {#if !uploaded && pdf}
+  {#if !dockOpen}
+   <div class="dock dock-mini" class:dock-dim={scrolling}><button type="button" class="dock-pill" onclick={() => setTool('highlight')}><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>필기<kbd>H</kbd></button></div>
+  {:else}
+   <div class="dock" class:dock-dim={scrolling} role="toolbar" aria-label="필기 도구">
+    {#each DOCK_TOOLS as [id, label, key, path] (id)}
+     <button type="button" class="dk" aria-pressed={tool === id} title={`${label} ${key}`} aria-label={label} onclick={() => setTool(id)}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={path} /></svg>
+      {#if id === 'highlight' || id === 'pen'}<span class="dk-bar" style:--c={COLOR_VALUES[id === 'highlight' ? highlightColor : penColor]}></span>{/if}
+     </button>
+    {/each}
+    {#if tool === 'highlight' || tool === 'pen'}
+     <span class="dsep" aria-hidden="true"></span>
+     <button type="button" class="dock-swatch" aria-haspopup="dialog" aria-expanded={paletteOpen} aria-label="색과 굵기" title="색과 굵기" onclick={() => (paletteOpen = !paletteOpen)}><i style:--c={COLOR_VALUES[tool === 'highlight' ? highlightColor : penColor]}></i></button>
+    {/if}
+    <span class="dsep" aria-hidden="true"></span>
+    <button type="button" class="dk" aria-label="실행 취소" title="실행 취소 ⌘Z" disabled={!history.length} onclick={undo}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3" /></svg></button>
+    <button type="button" class="dk" aria-label="다시 실행" title="다시 실행 ⇧⌘Z" disabled={!future.length} onclick={redo}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3" /></svg></button>
+    <span class="dsep" aria-hidden="true"></span>
+    <button type="button" class="dk" aria-label="필기 끝내기" title="필기 끝내기 Esc" onclick={closeDock}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
+   </div>
+   {#if paletteOpen && (tool === 'highlight' || tool === 'pen')}
+    <div class="pal" role="dialog" aria-label="색과 굵기">
+     <div class="pal-row">
+      {#each tool === 'highlight' ? HIGHLIGHT_COLORS : PEN_COLORS as color (color)}
+       <button type="button" class="cdot" aria-label={`색 ${color}`} aria-pressed={(tool === 'highlight' ? highlightColor : penColor) === color} style:--c={COLOR_VALUES[color]} onclick={() => { if (tool === 'highlight') highlightColor = color; else penColor = color; paletteOpen = false; }}></button>
+      {/each}
+     </div>
+     {#if tool === 'pen'}
+      <div class="pal-row"><span class="pal-label">굵기</span>{#each [1,2,3] as w (w)}<button type="button" class="wd" aria-label={`굵기 ${w}`} aria-pressed={penWidth === w} onclick={() => { penWidth = w; paletteOpen = false; }}><i style:height={`${w + 1}px`}></i></button>{/each}</div>
+     {/if}
+    </div>
+   {/if}
+  {/if}
+  {#if modeTip}<div class="modetip" role="status">{modeTip}</div>{/if}
+ {/if}
  {#if toast}<div class="annotation-toast" role="status">{toast}<button type="button" onclick={() => { toast = ''; void undo(); }}>되돌리기</button></div>{/if}
  {#if highlightMenu}
   {@const view = highlightMenu.view}
@@ -881,7 +920,7 @@
    {/if}
   </section>
  {/if}
- <div class="reader-pages" aria-busy={loading} bind:this={scrollContainer} bind:clientWidth={paneWidth} onscroll={updateScroll}>
+ <div class="reader-pages" aria-busy={loading} bind:this={scrollContainer} bind:clientWidth={paneWidth} onscroll={() => { updateScroll(); dimDock(); }}>
   {#if loading}
    <div class="reader-status">
     <div class="skeleton" aria-hidden="true"></div>
@@ -951,8 +990,7 @@
  .icon { display:inline-flex; align-items:center; justify-content:center; width:30px; height:30px; padding:0; border:0; border-radius:8px; color:#55555a; background:transparent; font-size:16px; }
  a.icon:hover { background:#f1f1f3; }
  .reader-controls .icon { width:24px; height:28px; }
- .annotation-tools button,.memo-panel button,.memo-editor button { border:1px solid #dedee3; border-radius:6px; padding:4px 8px; background:white; color:#353538; }
- .annotation-tools button[aria-pressed=true]:not(.swatch) { background:#262627; color:white; }
+ .memo-panel button,.memo-editor button { border:1px solid #dedee3; border-radius:6px; padding:4px 8px; background:white; color:#353538; }
  .publication p { margin:0 0 4px; }
  .publication small { display:block; color:#71717a; font-size:11px; }
  .evidence-excerpt { flex:none; padding:6px 12px; border-bottom:1px solid #e6e6e8; font-size:12px; }
@@ -962,13 +1000,8 @@
  .memo-panel,.memo-editor { position:absolute; right:12px; top:100px; z-index:30; width:min(calc(100% - 24px),320px); max-height:65%; overflow:auto; background:#fff9e9; border:1px solid #e6ce92; border-radius:12px; box-shadow:0 8px 28px #0003; padding:12px; color:#443617; font-size:13px; }
  .memo-editor { z-index:31; }
  .memo-panel header,.memo-buttons { display:flex; justify-content:space-between; gap:6px; align-items:center; }
- .annotation-tools button { min-width:28px; height:28px; padding:0 6px; }
- .annotation-tools .tool-sep { width:1px; height:18px; background:#e0e0e3; margin:0 3px; }
  .swatch { width:20px !important; min-width:20px !important; height:20px !important; padding:0 !important; border-radius:50% !important; background:var(--swatch) !important; border:2px solid #fff !important; box-shadow:0 0 0 1px #c8c8cd; }
  .swatch[aria-pressed=true] { box-shadow:0 0 0 2px #262627; }
- .stroke-width { display:inline-grid; place-items:center; }
- .stroke-width span { display:block; width:14px; background:currentColor; border-radius:2px; }
- .annotation-tools .stroke-width[aria-pressed=true] span { background:#fff; }
  .annotation-toast { position:absolute; left:50%; bottom:20px; transform:translateX(-50%); z-index:40; display:flex; gap:10px; align-items:center; padding:7px 12px; border-radius:9px; background:#1f1f23; color:#fff; font-size:12.5px; }
  .annotation-toast button { color:#a9c2ff; font-weight:650; }
  .highlight-menu { position:absolute; z-index:35; display:flex; flex-wrap:wrap; gap:5px; align-items:center; max-width:260px; padding:7px; border-radius:10px; border:1px solid #e0e0e3; background:#fff; box-shadow:0 6px 22px #0002; font-size:12px; }
@@ -989,6 +1022,42 @@
  .page-number { white-space:nowrap; }
  .page-number input { width:34px; height:26px; font:inherit; border:1px solid #dcdce0; border-radius:6px; text-align:center; padding:0; color:inherit; background:#fff; appearance:textfield; }
  .page-number input::-webkit-inner-spin-button { appearance:none; }
+
+ .reader-actions .list-button { height:28px; display:inline-flex; align-items:center; gap:6px; padding:0 9px; border:0; border-radius:7px; background:transparent; font-size:12.5px; font-weight:600; color:#3a3a3e; }
+ .reader-actions .list-button:hover { background:#f1f1f3; }
+ .reader-actions .list-button b { min-width:18px; height:18px; padding:0 5px; border-radius:9px; background:#f4f4f5; font-size:11px; display:inline-flex; align-items:center; justify-content:center; }
+ .dock { position:absolute; left:50%; bottom:16px; transform:translateX(-50%); z-index:20; max-width:calc(100% - 16px); overflow-x:auto; display:flex; align-items:center; gap:2px; padding:5px; border-radius:16px; background:rgba(255,255,255,.92); backdrop-filter:blur(12px) saturate(1.4); border:1px solid rgba(0,0,0,.07); box-shadow:0 10px 30px rgba(20,20,30,.16),0 2px 6px rgba(20,20,30,.08); animation:dock-rise .24s cubic-bezier(.2,.7,.2,1) both; transition:opacity .2s; }
+ .dock-dim { opacity:.5; }
+ .dock-mini { padding:4px; border-radius:22px; }
+ .dock-pill { height:40px; display:inline-flex; align-items:center; gap:8px; padding:0 16px 0 12px; border:0; border-radius:20px; background:transparent; font-size:13.5px; font-weight:600; color:#3a3a3e; }
+ .dock-pill:hover { background:#f1f1f3; }
+ .dock-pill kbd { font:11px ui-monospace,monospace; color:#8a8a90; border:1px solid #ececef; border-radius:4px; padding:0 4px; }
+ .dk { position:relative; flex:none; width:38px; height:38px; border:0; border-radius:11px; background:transparent; color:#55555a; display:flex; align-items:center; justify-content:center; transition:background .15s,color .15s,transform .15s; }
+ .dk:hover:not(:disabled) { background:#f1f1f3; color:#1a1a1c; }
+ .dk:active:not(:disabled) { transform:scale(.94); }
+ .dk[aria-pressed=true] { background:#1a1a1c; color:#fff; }
+ .dk:disabled { color:#c4c4ca; cursor:default; }
+ .dk svg { width:20px; height:20px; }
+ .dk-bar { position:absolute; bottom:3px; left:50%; width:14px; height:3px; margin-left:-7px; border-radius:2px; background:var(--c); }
+ .dsep { flex:none; width:1px; height:22px; background:#e6e6e8; margin:0 4px; }
+ .dock-swatch { flex:none; width:38px; height:38px; border:0; border-radius:11px; background:transparent; display:flex; align-items:center; justify-content:center; }
+ .dock-swatch:hover { background:#f1f1f3; }
+ .dock-swatch i { width:20px; height:20px; border-radius:50%; background:var(--c); box-shadow:0 0 0 2px #fff,0 0 0 3px rgba(0,0,0,.15); display:block; }
+ .pal { position:absolute; left:50%; bottom:72px; transform:translateX(-50%); z-index:21; padding:10px; border-radius:14px; background:#fff; border:1px solid rgba(0,0,0,.07); box-shadow:0 10px 30px rgba(20,20,30,.16); display:flex; flex-direction:column; gap:10px; animation:dock-pop .16s cubic-bezier(.2,.7,.2,1) both; }
+ .pal-row { display:flex; gap:6px; align-items:center; }
+ .pal-label { width:30px; font-size:11px; font-weight:700; color:#8a8a90; }
+ .cdot { width:26px; height:26px; border-radius:50%; border:0; padding:0; background:var(--c); box-shadow:inset 0 0 0 1px rgba(0,0,0,.1); transition:transform .12s; }
+ .cdot:hover { transform:scale(1.1); }
+ .cdot[aria-pressed=true] { box-shadow:0 0 0 2px #fff,0 0 0 4px #1a1a1c; }
+ .wd { width:40px; height:28px; border:0; border-radius:7px; background:#f4f4f5; display:flex; align-items:center; justify-content:center; }
+ .wd i { width:18px; border-radius:3px; background:#3a3a3e; display:block; }
+ .wd[aria-pressed=true] { background:#1a1a1c; }
+ .wd[aria-pressed=true] i { background:#fff; }
+ .modetip { position:absolute; left:50%; bottom:72px; transform:translateX(-50%); z-index:19; padding:6px 11px; border-radius:9px; background:rgba(31,31,35,.88); color:#fff; font-size:12px; white-space:nowrap; pointer-events:none; animation:dock-pop .16s cubic-bezier(.2,.7,.2,1) both,dock-fade 1.8s .1s forwards; }
+ @keyframes dock-rise { from { opacity:0; transform:translate(-50%,8px) scale(.98); } to { opacity:1; transform:translate(-50%,0); } }
+ @keyframes dock-pop { from { opacity:0; transform:translate(-50%,6px) scale(.96); } to { opacity:1; transform:translate(-50%,0) scale(1); } }
+ @keyframes dock-fade { 0%,70% { opacity:1; } 100% { opacity:0; } }
+ @media (prefers-reduced-motion: reduce) { .dock,.pal,.modetip { animation:none; transition:none; } .modetip { animation:none; } }
  .upload-note { font-size:12px; font-weight:600; color:#55555a; padding:0 8px; white-space:nowrap; }
  .zoom { position:relative; padding-inline:5px 4px; }
  .zoom::before { content:''; position:absolute; inset:5px auto 5px 0; border-left:1px solid #e6e6e8; }
@@ -1002,7 +1071,7 @@
  @container reader (max-width:430px) { .reader-id,.layout-glyph { display:none; } .reader-title { max-width:88%; } .reader-controls { padding-inline:6px; } .view-modes button { padding-inline:5px; } }
  @media (pointer:coarse) { .reader-controls .icon { height:36px; } }
  .page-hint { position:absolute; z-index:4; bottom:14px; left:50%; transform:translateX(-50%); padding:5px 10px; border-radius:999px; background:#1f1f23e8; color:#fff; font:12px ui-monospace,monospace; pointer-events:none; }
- .reader-pages { flex:1; min-height:0; overflow:auto; padding:16px; }
+ .reader-pages { flex:1; min-height:0; overflow:auto; padding:16px 16px 96px; }
  .sheet-stack { position:relative; display:flex; flex-direction:column; gap:14px; }
  .sheet-stack.two { display:grid; grid-template-columns:repeat(2,max-content); justify-content:safe center; align-items:start; }
  .sheet { position:relative; flex:none; margin-inline:auto; background:#fff; box-shadow:0 1px 3px #0000001f,0 4px 16px #0000000f; }
