@@ -10,7 +10,9 @@ test('mascot opens read-only account summary; gear alone navigates settings', ()
   assert.match(sidebar, /href="\/settings"[^>]*aria-label="설정"/);
   assert.doesNotMatch(sidebar, /href="\/settings#accounts-h"/);
   assert.match(summary, /getJson<unknown>\('\/api\/accounts', target\)/);
-  assert.doesNotMatch(summary, /postJson|\/api\/accounts\/(?:add|logout|rename|remove|usage)/);
+  // Read-only: usage is a GET lookup; nothing here can add, rename, log out or remove an account.
+  assert.doesNotMatch(summary, /postJson|\/api\/accounts\/(?:add|logout|rename|remove)/);
+  assert.match(summary, /getJson<Record<string, unknown>>\(`\/api\/accounts\/usage\?id=/);
 });
 
 test('summary distinguishes quota states and validates actual remaining percentage', () => {

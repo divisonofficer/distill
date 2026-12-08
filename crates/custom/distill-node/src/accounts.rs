@@ -32,7 +32,7 @@ pub fn routes(cfg: AgentConfig) -> Router {
         .route("/api/accounts/rename", post(rename))
         .route("/api/accounts/logout", post(logout))
         .route("/api/accounts/remove", post(remove))
-        .route("/api/accounts/usage", post(usage))
+        .route("/api/accounts/usage", post(usage).get(usage_get))
         .route("/api/accounts/routing", get(routing_get).post(routing_set))
         .with_state(cfg)
 }
@@ -339,6 +339,19 @@ async fn remove(
         ],
     )
     .await
+}
+
+#[derive(Deserialize)]
+struct IdQuery {
+    id: String,
+}
+
+/// Read-only lookup for the account summary (a GET, so it needs no write permission).
+async fn usage_get(
+    State(cfg): State<AgentConfig>,
+    axum::extract::Query(query): axum::extract::Query<IdQuery>,
+) -> Result<Json<QuotaView>, ApiError> {
+    usage(State(cfg), Json(IdRequest { id: query.id })).await
 }
 
 async fn usage(
