@@ -130,6 +130,14 @@ export function showChatPaper(paper: ChatPaper, panel: 'chat' | 'paper' = 'paper
   return {...state,...tab,tabs,resource:null,panel,...(state.paper?.arxivId !== paper.arxivId ? {excludedChat:null,selection:null} : {})};
  });
 }
+/** A request to show a page of an open paper, e.g. from "12쪽" in an answer. The reader applies it once its PDF is ready. */
+export const readerJump = writable<{ arxivId: string; page: number; nonce: number } | null>(null);
+export function jumpChatPaperPage(page: number) {
+ const paper = get(chatReader).paper;
+ if (!paper || !Number.isSafeInteger(page) || page < 1) return;
+ showChatPaper(paper, 'paper');
+ readerJump.set({ arxivId: paper.arxivId, page, nonce: Date.now() });
+}
 export function closeChatPaper(id?: string) {
  const current = get(chatReader);
  const key = id ?? current.paper?.arxivId;

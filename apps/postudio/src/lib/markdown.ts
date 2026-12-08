@@ -51,13 +51,14 @@ export function citationUrlKey(value: string): string | undefined {
 }
 
 
+const PENDING_CHIP = '[[POSTUDIO_PAGE_LINK_PENDING]]';
 // The server stores each page citation on its own line so it cannot break a table/list/equation,
 // which renders as one paragraph per chip. Reading flow wants them at the end of the sentence they
 // support: move chip-only paragraphs into the preceding text block (paragraph or list item).
-const CHIP_ONLY = /<p>((?:<button type="button" data-page-evidence="\d+"[\s\S]*?<\/button>\s*)+)<\/p>\n?/g;
+const CHIP_ONLY = /<p>((?:(?:<button type="button" data-page-evidence="\d+"[\s\S]*?<\/button>|<span class="paper-evidence-inline paper-evidence-pending"[^>]*>[^<]*<\/span>)\s*)+)<\/p>\n?/g;
 const LIST_ENDS = ['</p>\n</li>\n</ol>\n', '</p>\n</li>\n</ul>\n', '</li>\n</ol>\n', '</li>\n</ul>\n'];
 export function inlineEvidenceChips(html: string): string {
-	if (!html.includes('data-page-evidence')) return html;
+	if (!html.includes('data-page-evidence') && !html.includes('paper-evidence-pending')) return html;
 	let out = '';
 	let last = 0;
 	for (const match of html.matchAll(CHIP_ONLY)) {
@@ -75,10 +76,30 @@ export function inlineEvidenceChips(html: string): string {
 	}
 	return out + html.slice(last);
 }
+// "12쪽" / "3–4쪽" in prose become buttons that show that page of the open paper. Only plain text is
+// touched: never link text, code, existing buttons (citation chips) or math.
+const PAGE_MENTION = /(?<![\d.])(\d{1,3})(?:\s*[–—~-]\s*\d{1,3})?\s*쪽/g;
+const SKIP_TAGS = new Set(['a', 'button', 'code', 'pre', 'script', 'style', 'svg', 'math']);
+export function linkPageMentions(html: string): string {
+	if (!html.includes('쪽')) return html;
+	let skip = 0;
+	return html.split(/(<[^>]*>)/).map((part) => {
+		if (part.startsWith('<')) {
+			const tag = /^<\/?([a-z0-9]+)/i.exec(part)?.[1]?.toLowerCase();
+			if (tag && SKIP_TAGS.has(tag) && !part.endsWith('/>')) skip += part.startsWith('</') ? -1 : 1;
+			if (part.includes('class="katex')) skip += part.startsWith('</') ? 0 : 1000;
+			return part;
+		}
+		if (skip > 0 || !part.includes('쪽')) return part;
+		return part.replace(PAGE_MENTION, (match, page: string) => `<button type="button" class="page-link" data-page-jump="${Number(page)}">${match}</button>`);
+	}).join('');
+}
+
 /** Markdown to HTML. Output is always sanitized before it reaches `{@html}`. */
-export function renderMarkdown(src: string, citations: readonly { url: string }[] = [], evidencePage?: number, pageCitations: readonly {page:number;quote:string|null}[] = []): string {
+export function renderMarkdown(src: string, citations: readonly { url: string }[] = [], evidencePage?: number, pageCitations: readonly {page:number;quote:string|null}[] = [], pageLinks = false): string {
 	const indices = new Map(citations.map((source, index) => [citationUrlKey(source.url), index + 1]));
-	const parser = citations.length || evidencePage || pageCitations.length ? new Marked(options, markedCjkFriendly(), mathExtension(), { renderer: {
+	const pending = src.includes(PENDING_CHIP);
+	const parser = citations.length || evidencePage || pageCitations.length || pending ? new Marked(options, markedCjkFriendly(), mathExtension(), { renderer: {
 		link({ href, text, tokens }) {
 			const key = citationUrlKey(href);
 			const number = key && indices.get(key);
@@ -86,7 +107,12 @@ export function renderMarkdown(src: string, citations: readonly { url: string }[
 			const label = /^(?:논문 보기|원문 보기|출처|\[?\d+\]?)$/.test(text.trim()) ? '' : this.parser.parseInline(tokens);
 			return `${label}<button type="button" data-citation="${number}" class="chat-citation" aria-label="출처 ${number}">${number}</button>`;
 		}
-	}, extensions: [...(pageCitations.length ? [{
+	}, extensions: [...(pending ? [{
+  name:'postudioPagePending', level:'inline' as const,
+  start(source:string) { const i=source.indexOf(PENDING_CHIP); return i < 0 ? undefined : i; },
+  tokenizer(source:string) { return source.startsWith(PENDING_CHIP) ? {type:'postudioPagePending',raw:PENDING_CHIP} : undefined; },
+  renderer() { return '<span class="paper-evidence-inline paper-evidence-pending" role="img" aria-label="근거 확인 중">p.··</span>'; }
+ }] : []), ...(pageCitations.length ? [{
   name:'postudioPageLink', level:'inline' as const,
   start(source:string) { const i=source.indexOf('[[POSTUDIO_PAGE_LINK_'); return i < 0 ? undefined : i; },
   tokenizer(source:string) {
@@ -107,6 +133,6 @@ export function renderMarkdown(src: string, citations: readonly { url: string }[
 		},
 		renderer() { return `<button type="button" data-paper-evidence="1" class="paper-evidence-inline" aria-label="논문 근거 PDF ${evidencePage}쪽"><span aria-hidden="true">1</span> p.${evidencePage}</button>`; },
 	}] : [])] }) : md;
-	const html = inlineEvidenceChips(parser.parse(src, { async: false }) as string);
-	return DOMPurify.sanitize(html);
+	const parsed = inlineEvidenceChips(parser.parse(src, { async: false }) as string);
+	return DOMPurify.sanitize(pageLinks ? linkPageMentions(parsed) : parsed);
 }

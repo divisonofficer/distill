@@ -15,6 +15,8 @@ test('page-citation chips flow at the end of the sentence they support', async (
   assert.equal(inlineEvidenceChips(equation), equation, 'display math keeps the chip on its own row');
   const lone = `<p>${chip(5)}</p>\n`;
   assert.equal(inlineEvidenceChips(lone), lone, 'a chip with nothing before it is untouched');
+  const pending = '<span class="paper-evidence-inline paper-evidence-pending" role="img" aria-label="근거 확인 중">p.··</span>';
+  assert.equal(inlineEvidenceChips(`<p>스트리밍 중인 문장.</p>\n<p>${pending}</p>\n<p>${pending}</p>\n`), `<p>스트리밍 중인 문장. ${pending} ${pending}</p>\n`, 'pending chips take the place the real chips will');
   assert.equal(inlineEvidenceChips('<p>no chips</p>\n'), '<p>no chips</p>\n');
  } finally { await vite.close(); }
 });

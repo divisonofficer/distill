@@ -3,7 +3,7 @@ import Markdown from '$lib/components/Markdown.svelte';
 import { nextRevealLength } from '$lib/stream-reveal';
 
 // Shows `text` as a continuous stream even when it arrives in bursts. Reduced motion shows it as received.
-let { text }: { text: string } = $props();
+let { text, pageLinks = false, onpagejump }: { text: string; pageLinks?: boolean; onpagejump?: (page: number) => void } = $props();
 let shown = $state(0);
 const FRAME_MS = 50;
 
@@ -26,4 +26,4 @@ $effect(() => {
 });
 </script>
 
-<Markdown text={text.slice(0, shown)} />
+<Markdown text={text.slice(0, shown)} {pageLinks} {onpagejump} />

@@ -3,8 +3,8 @@ import { renderMarkdown } from '$lib/markdown';
 import { markdownControls } from '$lib/markdown-controls';
 import 'katex/dist/katex.min.css';
 
-let { text, lineHeight = '1.75', citations = [], oncitation, evidencePage, onevidence, pageCitations = [], onpagecitation }: { text: string; lineHeight?: string; citations?: readonly { url: string }[]; oncitation?: (number: number) => void; evidencePage?: number; onevidence?: () => void; pageCitations?: readonly {page:number;quote:string|null}[]; onpagecitation?: (number:number) => void } = $props();
-const html = $derived(renderMarkdown(text, citations, evidencePage, pageCitations));
+let { text, lineHeight = '1.75', citations = [], oncitation, evidencePage, onevidence, pageCitations = [], onpagecitation, pageLinks = false, onpagejump }: { text: string; lineHeight?: string; citations?: readonly { url: string }[]; oncitation?: (number: number) => void; evidencePage?: number; onevidence?: () => void; pageCitations?: readonly {page:number;quote:string|null}[]; onpagecitation?: (number:number) => void; pageLinks?: boolean; onpagejump?: (page:number) => void } = $props();
+const html = $derived(renderMarkdown(text, citations, evidencePage, pageCitations, pageLinks));
 
 function copyOnClick(node: HTMLElement) {
 	const evidence = (event: MouseEvent) => {
@@ -12,6 +12,8 @@ function copyOnClick(node: HTMLElement) {
 		if (evidencePage && event.target.closest('button[data-paper-evidence="1"]')) onevidence?.();
 		const number = Number(event.target.closest<HTMLElement>('button[data-page-evidence]')?.dataset.pageEvidence);
 		if (Number.isInteger(number) && number > 0 && number <= pageCitations.length) onpagecitation?.(number);
+		const jump = Number(event.target.closest<HTMLElement>('button[data-page-jump]')?.dataset.pageJump);
+		if (Number.isInteger(jump) && jump > 0) onpagejump?.(jump);
 	};
 	node.addEventListener('click', evidence);
 	const stop = markdownControls(node, (number) => {
@@ -60,6 +62,11 @@ function copyOnClick(node: HTMLElement) {
 	.md :global(hr) { border: 0; border-top: 1px solid #ececef; margin: 26px 0; }
 	:global(.dark) .md :global(hr) { border-top-color: #3f3f46; }
 	.md :global(.chat-citation) { margin-inline: 3px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 5px; background: #e8eefc; color: #1f48a3; font: 700 11px/1 ui-monospace, monospace; vertical-align: .15em; }
+	.md :global(.page-link) { padding:0; border:0; background:none; font:inherit; color:#1f48a3; text-decoration:underline dotted; text-underline-offset:3px; cursor:pointer; }
+	.md :global(.page-link:hover), .md :global(.page-link:focus-visible) { text-decoration-style:solid; }
+	.md :global(.paper-evidence-pending) { min-width:44px; justify-content:center; color:#b8975a; border-style:dashed; animation:pending-chip 1.2s ease-in-out infinite; }
+	@keyframes -global-pending-chip { 0%,100% { opacity:.45; } 50% { opacity:1; } }
+	@media (prefers-reduced-motion: reduce) { .md :global(.paper-evidence-pending) { animation:none; } }
 	.md :global(.paper-evidence-inline) { display:inline-flex; align-items:center; gap:3px; height:20px; padding:0 6px 0 4px; margin-inline:3px; border-radius:10px; border:1px solid #f0dcb4; background:#fffaeb; color:#7a5200; font:700 11px/1 system-ui,sans-serif; vertical-align:.12em; }
 	.md :global(.paper-evidence-inline span) { display:grid; place-items:center; width:14px; height:14px; border-radius:50%; background:#e0a800; color:#fff; font-size:9px; }
 	.md :global(.paper-page-only) { background:transparent; color:#62626b; border-color:#d4d4da; }

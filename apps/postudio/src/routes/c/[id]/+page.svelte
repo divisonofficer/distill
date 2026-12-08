@@ -70,7 +70,7 @@ import ChatPaperReference from '$lib/components/library/reader/ChatPaperReferenc
 import PaperReferenceScope from '$lib/components/library/reader/PaperReferenceScope.svelte';
 import { chatPaperAttachment, selectedPaperEvidence, splitChatAttachments, splitBodyEvidence, splitPageEvidence, splitPaperEvidence, withInlinePaperEvidence } from '$lib/library/chat-paper-context';
 import ChatResources from '$lib/components/library/ChatResources.svelte';
-import { chatReader, chatSection, readerEvidence, showBodyEvidence, showChatPaperReference, showPageEvidence, showPaperEvidence } from '$lib/library/chat-reader';
+import { chatReader, chatSection, jumpChatPaperPage, readerEvidence, showBodyEvidence, showChatPaperReference, showPageEvidence, showPaperEvidence } from '$lib/library/chat-reader';
 import ModelSelect from '$lib/components/ModelSelect.svelte';
 import SpeechDictation from '$lib/components/SpeechDictation.svelte';
 import { appendDictationText, stopActiveSpeechDictation } from '$lib/speech-dictation.js';
@@ -1094,7 +1094,7 @@ ui.drawerOpen = true;
 {#if activity?.calls.length}<ChatToolActivity calls={activity.calls} sources={activity.sources} onopenpaper={openChatPaper} />{/if}
 <div id={evidence || quotes.length || pageEvidence?.pages.length ? `paper-evidence-answer-${message.messageId}` : undefined} class={message.role === 'user' ? "ml-auto w-fit max-w-[80%] rounded-[20px] bg-[#f0f0f2] px-[18px] py-[11px] text-[15.5px] leading-[1.65] text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "break-words text-[15.5px] leading-[1.75]"}>
 {#if passage || quotes.length}<PaperReferenceScope {passage} cited={!!evidence} {quotes} active={$readerEvidence?.messageId === message.messageId} onshow={() => {if (passage) showPaperEvidence(passage, message.messageId, evidence ? 'evidence' : 'selection');}} onshowquote={(quote, number) => showBodyEvidence(quote,message.messageId,number)} onhide={() => readerEvidence.set(null)} />{/if}
-<Markdown text={evidence && bodyEvidence ? withInlinePaperEvidence(bodyEvidence.body) : (evidenceBody?.body ?? message.text)} lineHeight="inherit" citations={activity?.sources} oncitation={(number) => jumpToCitation(message.messageId, number)} pageCitations={pageEvidence?.pages} onpagecitation={(number) => {const item = pageEvidence?.pages[number-1]; if (item) showPageEvidence(item,message.messageId,number);}} evidencePage={evidence?.page} onevidence={evidence ? () => showPaperEvidence(evidence, message.messageId) : undefined} />
+<Markdown text={evidence && bodyEvidence ? withInlinePaperEvidence(bodyEvidence.body) : (evidenceBody?.body ?? message.text)} lineHeight="inherit" citations={activity?.sources} oncitation={(number) => jumpToCitation(message.messageId, number)} pageCitations={pageEvidence?.pages} onpagecitation={(number) => {const item = pageEvidence?.pages[number-1]; if (item) showPageEvidence(item,message.messageId,number);}} evidencePage={evidence?.page} onevidence={evidence ? () => showPaperEvidence(evidence, message.messageId) : undefined}  pageLinks={message.role !== 'user' && !!$chatReader.paper} onpagejump={jumpChatPaperPage} />
 </div>
 {#if activity?.sources.length}<ChatToolActivity calls={activity.calls} sources={activity.sources} showSources onopenpaper={openChatPaper} sourceScope={message.messageId} highlighted={highlightedCitation?.messageId === message.messageId ? highlightedCitation.number : 0} />{/if}
 {/if}
@@ -1162,7 +1162,7 @@ ui.drawerOpen = true;
 <div role="status" class="mt-2 flex items-center gap-2 text-sm font-medium text-neutral-600 dark:text-neutral-300"><span class="pending-dots" aria-hidden="true"><span></span><span></span><span></span></span>{live.phase === 'pdf' ? '논문 페이지 준비 중' : live.phase === 'writing' ? '답변 작성 중' : '응답 준비 중'}</div>
 {/if}
 {#if live.draft.trim()}
-<div class="break-words text-[15.5px] leading-7" aria-label="작성 중인 답변"><StreamingMarkdown text={live.draft} /><span class="stream-caret" aria-hidden="true"></span></div>
+<div class="break-words text-[15.5px] leading-7" aria-label="작성 중인 답변"><StreamingMarkdown text={live.draft} pageLinks={!!$chatReader.paper} onpagejump={jumpChatPaperPage} /><span class="stream-caret" aria-hidden="true"></span></div>
 {/if}
 {/if}
 </article>

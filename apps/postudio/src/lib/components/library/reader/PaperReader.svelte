@@ -9,6 +9,7 @@
  import { COLOR_VALUES, HIGHLIGHT_COLORS, PEN_COLORS, hitAnnotation, highlightRects, kindOf, transition, type Tool } from './annotations';
  import { bibliographyLabel, citationLabels, isCitationDestination, isInternalDestination, referenceAt, referenceDoi } from './pdf-references';
  import type { PDFDocumentProxy, PDFDocumentLoadingTask, RenderTask, TextLayer } from 'pdfjs-dist';
+ import { readerJump } from '$lib/library/chat-reader';
  import { boundedPosition, pdfPath, positionKey, selectionRects, validArxivId, type PaperSelectionAnchor, type ReaderLocation } from './reader-state';
 
  let { arxivId, title, uploadedPaperId, bare = false, onclose, onselect, selectionMode = 'manual', selectionLabel = '참고문헌 행으로 검토', initialLocation, onposition, onopenreference, onopenarxiv, oncontinuechat, resizing = false, enabled = true, evidence, onclearEvidence, onEvidenceReturn, onEvidenceVersionMismatch }: {
@@ -198,6 +199,15 @@
   const next = ({ v: 'select', h: 'highlight', p: 'pen', e: 'erase', n: 'note' } as Record<string, Tool>)[event.key.toLowerCase()];
   if (next && readerRoot.contains(target) && (next !== 'select' || dockOpen)) { setTool(next); event.preventDefault(); }
  }
+ let appliedJump = 0;
+ // "12쪽" in an answer asks this reader to show a page; it is applied once, when the PDF is ready.
+ $effect(() => {
+  const jump = $readerJump;
+  if (!jump || !pdf || jump.arxivId !== documentId || jump.nonce === appliedJump || Date.now() - jump.nonce > 15000) return;
+  appliedJump = jump.nonce;
+  const target = Math.min(jump.page, pdf.numPages);
+  untrack(() => changePage(target));
+ });
  function editMemo(view: NoteView) { editingNote = view; noteText = view.memo.text; noteError = ''; }
  function placeMemo(event: MouseEvent, number: number) {
   const fingerprint = pdf?.fingerprints[0];
