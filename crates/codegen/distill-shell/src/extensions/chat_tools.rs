@@ -377,7 +377,7 @@ fn extract_arxiv_figures(html: &str, paper_url: &url::Url, id: &str) -> Vec<Arxi
     static TAG: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"<[^>]+>").expect("tag regex"));
     static NUMBER: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^\s*Figure\s+(\d{1,3})\b").expect("figure number regex")
+        regex::Regex::new(r"(?i)^\s*(?:Figure|Fig)\.?\s*(\d{1,3})\b").expect("figure number regex")
     });
     let unversioned = id
         .rsplit_once('v')
@@ -930,6 +930,10 @@ printf '%s' '[{"id":"2601.12345","title":"Navigation","publicationDate":"2026-01
             figure.images,
             ["https://arxiv.org/html/2611.18346v1/fig1.png"]
         );
+        // Papers that abbreviate the label ("Fig. 1:") are figures too.
+        let html = r#"<figure><img src="2611.18346v1/a.png"><figcaption>Fig. 1: abbreviated</figcaption></figure><figure><img src="2611.18346v1/b.png"><figcaption>FIG.2 shouting</figcaption></figure><figure><img src="2611.18346v1/c.png"><figcaption>Figures are great</figcaption></figure>"#;
+        let numbers: Vec<usize> = extract_arxiv_figures(html, &paper, "2611.18346").iter().map(|f| f.number as usize).collect();
+        assert_eq!(numbers, [1, 2], "an abbreviated label counts, a caption that merely starts with 'Fig' does not");
     }
 
     #[test]
