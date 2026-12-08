@@ -324,8 +324,8 @@ pub(super) fn receipt(result: &str) -> String {
         payload.get("status").and_then(Value::as_u64),
         payload.get("ok").and_then(Value::as_bool),
     ) {
-        (Some(status), Some(true)) => format!("**웹 페이지 열기: {status} · {host}**"),
-        (Some(status), _) => format!("**웹 페이지 열기: {status} · 열리지 않는 페이지 ({host})**"),
+        (Some(status), Some(true)) => format!("**웹 페이지 열림: {host} (응답 {status})**"),
+        (Some(status), _) => format!("**웹 페이지 안 열림: {host} (응답 {status})**"),
         _ => "**웹 페이지 열기: 열지 못함**".to_string(),
     }
 }
@@ -383,11 +383,11 @@ mod tests {
         assert!(!readable("application/pdf") && !readable(""));
         assert_eq!(
             receipt(r#"{"status":404,"ok":false,"finalUrl":"https://x.github.io/p/"}"#),
-            "**웹 페이지 열기: 404 · 열리지 않는 페이지 (x.github.io)**"
+            "**웹 페이지 안 열림: x.github.io (응답 404)**"
         );
         assert_eq!(
             receipt(r#"{"status":200,"ok":true,"finalUrl":"https://example.com/a"}"#),
-            "**웹 페이지 열기: 200 · example.com**"
+            "**웹 페이지 열림: example.com (응답 200)**"
         );
         assert_eq!(receipt(r#"{"ok":false,"error":"blocked_url"}"#), "**웹 페이지 열기: 열지 못함**");
     }

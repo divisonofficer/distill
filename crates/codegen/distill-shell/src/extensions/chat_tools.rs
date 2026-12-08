@@ -386,7 +386,8 @@ fn extract_arxiv_figures(html: &str, paper_url: &url::Url, id: &str) -> Vec<Arxi
     let prefix = format!("/html/{unversioned}");
     let mut figures = Vec::new();
     for figure in FIGURE.captures_iter(html).take(200) {
-        let (_, [body]) = figure.extract();
+        let start = figure.get(0).map_or(0, |whole| whole.start());
+        let body = figure.get(1).map_or("", |inner| inner.as_str());
         let Some(caption) = CAPTION.captures(body).and_then(|matched| matched.get(1)) else {
             continue;
         };
@@ -402,8 +403,8 @@ fn extract_arxiv_figures(html: &str, paper_url: &url::Url, id: &str) -> Vec<Arxi
         else {
             continue;
         };
-        let images: Vec<String> = IMG
-            .captures_iter(body)
+        let collect = |text: &str| -> Vec<String> {
+            IMG.captures_iter(text)
             .filter_map(|matched| {
                 let raw = matched.get(1)?.as_str();
                 if raw.len() > 600 {
@@ -445,7 +446,24 @@ fn extract_arxiv_figures(html: &str, paper_url: &url::Url, id: &str) -> Vec<Arxi
                 Some(image.into())
             })
             .take(3)
-            .collect();
+            .collect()
+        };
+        let mut images = collect(body);
+        if images.is_empty() {
+            // Some papers put the picture in a block just before a caption-only <figure> (teaser images).
+            let before = &html[..start];
+            let mut from = before.len().saturating_sub(1500);
+            while !before.is_char_boundary(from) {
+                from += 1;
+            }
+            let window = &before[from..];
+            let cut = ["</figure>", "</section>", "</p>", "</table>", "</h1>", "</h2>", "</h3>"]
+                .iter()
+                .filter_map(|marker| window.rfind(marker).map(|at| at + marker.len()))
+                .max()
+                .unwrap_or(0);
+            images = collect(&window[cut..]);
+        }
         if !images.is_empty()
             && !figures
                 .iter()
@@ -915,6 +933,20 @@ printf '%s' '[{"id":"2601.12345","title":"Navigation","publicationDate":"2026-01
         assert!(!receipt.contains("javascript:"));
         assert!(search_receipt("alphaXiv", "{}").contains("완료하지 못함"));
         assert!(search_receipt("alphaXiv", r#"{"results":[]}"#).contains("0건"));
+    }
+
+    #[test]
+    fn a_teaser_image_just_before_a_caption_only_figure_belongs_to_that_figure() {
+        let paper = url::Url::parse("https://arxiv.org/html/2607.09329").unwrap();
+        let html = r#"<p>abstract text.</p><div class="ltx_logical-block"><div id="p1" class="ltx_para"><img src="2607.09329v1/figures/teaser.png" id="g1"> </div> <figure id="S0.F1"><figcaption><span>Figure 1</span>: teaser caption.</figcaption></figure></div><section><figure><img src="2607.09329v1/figures/method.png"><figcaption>Figure 2: method.</figcaption></figure></section>"#;
+        let figures = extract_arxiv_figures(html, &paper, "2607.09329");
+        let numbers: Vec<u16> = figures.iter().map(|f| f.number).collect();
+        assert_eq!(numbers, [1, 2]);
+        assert_eq!(figures[0].images, ["https://arxiv.org/html/2607.09329v1/figures/teaser.png"]);
+        assert_eq!(figures[1].images, ["https://arxiv.org/html/2607.09329v1/figures/method.png"]);
+        // An image from an earlier paragraph is not borrowed once a paragraph ends in between.
+        let html = r#"<div><img src="2607.09329v1/figures/other.png"></div><p>text</p><figure><figcaption>Figure 3: none.</figcaption></figure>"#;
+        assert!(extract_arxiv_figures(html, &paper, "2607.09329").is_empty());
     }
 
     #[test]
