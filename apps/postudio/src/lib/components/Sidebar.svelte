@@ -17,7 +17,7 @@ import type { BoardRow } from '$lib/types';
 let { compact = false }: { compact?: boolean } = $props();
 const railControl = 'grid size-9 place-items-center rounded-[9px] text-neutral-700 hover:bg-neutral-200/80 focus-visible:outline-2 focus-visible:outline-sky-700 dark:text-neutral-200 dark:hover:bg-neutral-800';
 const chatMode = $derived(page.url.pathname === '/c' || page.url.pathname.startsWith('/c/') || page.url.pathname === '/library' || page.url.pathname.startsWith('/projects'));
-const researchMode = $derived(page.url.pathname.startsWith('/research'));
+const researchMode = $derived(page.url.pathname.startsWith('/projects'));
 let workspaceHosts = $state.raw<WorkspaceHost[]>([]);
 const pairedHosts = $derived(workspaceHosts.filter((host) => host.origin !== page.url.origin));
 const boardRows = $derived(sortRows(board.rows));
@@ -223,7 +223,7 @@ return origin && origin !== (typeof location === 'undefined' ? '' : location.ori
  <a href="/new" class={railControl} aria-label="작업" title="작업"><Icon name="terminal" class="size-[18px]" /></a>
  {:else}
  <a href="/new" class={railControl} aria-label="새 작업" title="새 작업"><Icon name="new" class="size-[18px]" /></a>
- <a href="/research" class={railControl} aria-label="연구 워크스페이스" title="연구 워크스페이스"><Icon name="book" class="size-[18px]" /></a>
+ <a href="/projects" class={railControl} aria-label="연구 프로젝트" title="연구 프로젝트"><Icon name="project" class="size-[18px]" /></a>
  <a href="/c" class={railControl} aria-label="채팅" title="채팅"><Icon name="chat" class="size-[18px]" /></a>
  {/if}
  <a href="/settings" class={`${railControl} mt-auto`} aria-label="설정" title="설정"><Icon name="settings" class="size-[18px]" /></a>
@@ -256,7 +256,7 @@ return origin && origin !== (typeof location === 'undefined' ? '' : location.ori
 {:else}
 <section aria-label="연구" class="flex shrink-0 flex-col px-3 pt-2">
 <h2 class="px-2 py-1 text-xs font-semibold text-neutral-500">연구</h2>
-<a href="/research{board.origin ? `?host=${encodeURIComponent(board.origin)}` : ''}" onclick={close} aria-current={page.url.pathname.startsWith('/research') ? 'page' : undefined} class={['flex h-9 items-center gap-2 rounded-lg px-3 text-sm text-neutral-700 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:text-neutral-300 dark:hover:bg-neutral-800', page.url.pathname.startsWith('/research') && 'bg-neutral-200 dark:bg-neutral-800']}><Icon name="book" class="size-4 shrink-0" />연구 워크스페이스</a>
+<a href="/projects" onclick={close} aria-current={page.url.pathname.startsWith('/projects') ? 'page' : undefined} class={['flex h-9 items-center gap-2 rounded-lg px-3 text-sm text-neutral-700 hover:bg-neutral-200/70 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:text-neutral-300 dark:hover:bg-neutral-800', page.url.pathname.startsWith('/projects') && 'bg-neutral-200 dark:bg-neutral-800']}><Icon name="project" class="size-4 shrink-0" />연구 프로젝트</a>
 </section>
 {/if}
 
