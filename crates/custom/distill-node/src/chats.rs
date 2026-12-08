@@ -105,6 +105,7 @@ pub struct AcpChatCompleter {
     keeper: Keeper,
     library: Option<crate::library::LibraryStore>,
     pdf: Option<crate::library_pdf::PdfService>,
+    projects_dir: Option<std::path::PathBuf>,
 }
 
 impl AcpChatCompleter {
@@ -113,11 +114,17 @@ impl AcpChatCompleter {
             keeper,
             library: None,
             pdf: None,
+            projects_dir: None,
         }
     }
 
     pub fn with_library(mut self, library: crate::library::LibraryStore) -> Self {
         self.library = Some(library);
+        self
+    }
+
+    pub(crate) fn with_projects(mut self, dir: std::path::PathBuf) -> Self {
+        self.projects_dir = Some(dir);
         self
     }
 
@@ -135,6 +142,7 @@ impl AcpChatCompleter {
         let keeper = self.keeper.clone();
         let library = self.library.clone();
         let pdf = self.pdf.clone();
+        let projects_dir = self.projects_dir.clone();
         Box::pin(async move {
             let latest = request
                 .messages
@@ -163,6 +171,12 @@ impl AcpChatCompleter {
                 serde_json::to_value(request).map_err(|_| CompletionError::Definitive)?;
             let request_id = new_id().ok_or(CompletionError::Definitive)?;
             params["requestId"] = serde_json::Value::String(request_id.clone());
+            // Only for owner-validated local completions, like the library bridge itself.
+            if let (Some(dir), true) = (&projects_dir, local_context.is_some())
+                && let Some(prompt) = crate::projects::context_prompt(dir).await
+            {
+                params["projectContext"] = serde_json::Value::String(prompt);
+            }
             if let Some(pages) = pages {
                 params["pdfContext"] =
                     serde_json::to_value(pages).map_err(|_| CompletionError::Definitive)?;

@@ -133,7 +133,8 @@ pub async fn run(mut cfg: NodeConfig) -> anyhow::Result<()> {
     let completion: Arc<dyn chats::ChatCompleter> = Arc::new(
         chats::AcpChatCompleter::new(keeper.clone())
             .with_library(library_store.clone())
-            .with_pdf(library_pdf.clone()),
+            .with_pdf(library_pdf.clone())
+            .with_projects(cfg.state_dir.join("projects")),
     );
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let mut background = tokio::task::JoinSet::new();
