@@ -1169,7 +1169,7 @@ ui.drawerOpen = true;
 <div role="status" class="mt-2 flex items-center gap-2 text-sm font-medium text-neutral-600 dark:text-neutral-300"><span class="pending-dots" aria-hidden="true"><span></span><span></span><span></span></span>{live.phase === 'pdf' ? '논문 페이지 준비 중' : live.phase === 'writing' ? '답변 작성 중' : '응답 준비 중'}</div>
 {/if}
 {#if live.draft.trim()}
-<div class="break-words text-[15.5px] leading-7" aria-label="작성 중인 답변"><StreamingMarkdown text={live.draft} pageLinks={!!$chatReader.paper} onpagejump={jumpChatPaperPage} /><span class="stream-caret" aria-hidden="true"></span></div>
+<div class="stream-live break-words text-[15.5px] leading-7" aria-label="작성 중인 답변"><StreamingMarkdown text={live.draft} pageLinks={!!$chatReader.paper} onpagejump={jumpChatPaperPage} /></div>
 {/if}
 {/if}
 </article>
@@ -1315,7 +1315,10 @@ animation: pending-dot 1.1s ease-in-out infinite;
 40% { opacity: 1; transform: translateY(-3px); }
 }
 
-.stream-caret {
+/* The caret sits at the end of the last line of text instead of on a line of its own. */
+.stream-live :global(.md > :is(p, h1, h2, h3, h4, h5, h6):last-child::after),
+.stream-live :global(.md > :is(ul, ol):last-child > li:last-child::after) {
+content: '';
 display: inline-block;
 width: 1.5px;
 height: 1em;

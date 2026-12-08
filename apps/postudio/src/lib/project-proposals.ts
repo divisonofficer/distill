@@ -3,6 +3,10 @@
 // runs `applyProposal` against the owner-guarded project API.
 import type { Claim, EvidenceInput, Evidence, Project, ProjectSummary } from './projects';
 
+/** Quotes and pages are evidence items (건); a bare paper is a paper (편). */
+export function proposalUnit(papers: { page?: number; quote?: string }[]): { noun: string; counter: string } {
+	return papers.some((paper) => paper.page || paper.quote) ? { noun: '근거', counter: '건' } : { noun: '논문', counter: '편' };
+}
 export type ProposalPaper = { arxivId: string; title?: string; page?: number; quote?: string; note?: string };
 export type Proposal =
 	| { op: 'add_evidence'; project?: string; newProject?: { name: string; question?: string }; claim?: string; papers: ProposalPaper[] }
@@ -90,6 +94,7 @@ export async function applyProposal(proposal: Proposal, ctx: ApplyContext): Prom
 		}
 		const claim = await claimId(api, project, proposal.claim);
 		let added = 0, existing = 0;
+		const unit = proposalUnit(proposal.papers);
 		for (const paper of proposal.papers) {
 			const title = paper.title ?? (await ctx.fetchTitle(paper.arxivId)) ?? `arXiv ${paper.arxivId}`;
 			const { created } = await api.addEvidence(project.id, {
@@ -99,7 +104,7 @@ export async function applyProposal(proposal: Proposal, ctx: ApplyContext): Prom
 			});
 			if (created) added++; else existing++;
 		}
-		return { projectId: project.id, summary: `“${project.name}”에 ${added}편을 담았어요${existing ? ` · ${existing}편은 이미 있었어요` : ''}` };
+		return { projectId: project.id, summary: `“${project.name}”에 ${unit.noun} ${added}${unit.counter}을 담았어요${existing ? ` · ${existing}${unit.counter}은 이미 있었어요` : ''}` };
 	}
 	const project = await api.get(proposal.project);
 	const known = new Set(project.evidence.map((e) => e.id));

@@ -20,6 +20,19 @@ const mode = $derived(isChatRoute || page.url.pathname === '/library' ? 'chat' :
 const compact = $derived(desktop && ui.sidebarCompact);
 const sidebarVisible = $derived(desktop || ui.drawerOpen);
 let previousMode: string;
+let previousCompact: boolean | undefined;
+// Opening or closing the sidebar: the panel width eases (CSS) and what is inside fades and slides in.
+$effect(() => {
+const next = compact;
+const changed = previousCompact !== undefined && previousCompact !== next;
+previousCompact = next;
+if (!changed || !sidebar || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+queueMicrotask(() => {
+for (const child of Array.from(sidebar.querySelector('.sidebar-inner')?.children ?? [])) {
+child.animate([{ opacity: 0, transform: 'translateX(-8px)' }, { opacity: 1, transform: 'translateX(0)' }], { duration: 220, easing: 'cubic-bezier(.2,.7,.2,1)' });
+}
+});
+});
 
 onMount(() => {
 const media = window.matchMedia('(min-width: 1024px)');
@@ -138,6 +151,7 @@ onclick={() => (ui.drawerOpen = true)}
 @media (min-width: 1024px) {
 .shell-sidebar { transform: none; overflow: hidden; }
 .shell-sidebar.compact { width:56px; }
+.sidebar-inner { transition: width 200ms ease; }
 .shell-sidebar.compact .sidebar-inner { width:56px; }
 }
 @media (prefers-reduced-motion: reduce) {

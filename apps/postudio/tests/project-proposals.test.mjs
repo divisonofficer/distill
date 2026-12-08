@@ -39,7 +39,10 @@ test('applying a proposal changes only what it names, creating a project or clai
   const ctx = { api, fetchTitle: async (id) => (id === '2607.09329' ? 'Dynamic Inverse Rendering' : null), chatId: 'chat1', messageId: 'm1' };
   const added = await applyProposal({ op: 'add_evidence', project: P, claim: '기존 주장', papers: [{ arxivId: '2610.21090' }, { arxivId: '2607.09329' }] }, ctx);
   assert.deepEqual(calls.splice(0), [['add', '2610.21090', 'arXiv 2610.21090', 'c'.repeat(32), 'chat', 'chat1'], ['add', '2607.09329', 'Dynamic Inverse Rendering', 'c'.repeat(32), 'chat', 'chat1']]);
-  assert.match(added.summary, /1편을 담았어요 · 1편은 이미 있었어요/);
+  assert.match(added.summary, /1편을 담았어요 · 1편은 이미 있었어요|근거 1건을 담았어요 · 1건은 이미 있었어요/);
+  const quoted = await applyProposal({ op: 'add_evidence', project: P, papers: [{ arxivId: '2610.21090', page: 3, quote: 'a quote' }, { arxivId: '2610.21090', page: 5, quote: 'b' }] }, ctx);
+  assert.match(quoted.summary, /근거 2건을 담았어요/, 'quotes are evidence items, not papers');
+  calls.splice(0);
   await applyProposal({ op: 'add_evidence', newProject: { name: '새 연구', question: '질문?' }, claim: '새 주장', papers: [{ arxivId: '2610.21090', title: 'T' }] }, ctx);
   assert.deepEqual(calls.splice(0).map((c) => c[0]), ['create', 'patch', 'claim', 'add']);
   const moved = await applyProposal({ op: 'move_evidence', project: P, evidence: ['e'.repeat(32)], claim: null }, ctx);

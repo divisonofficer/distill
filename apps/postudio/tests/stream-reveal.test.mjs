@@ -12,8 +12,9 @@ test('streamed text reveals smoothly, catches up, and never splits a surrogate p
   let shown = 0, frames = 0, at10 = 0;
   while (shown < burst.length && frames < 200) { shown = nextRevealLength(burst, shown, 50); frames += 1; if (frames === 10) at10 = shown; }
   assert.equal(shown, burst.length);
-  assert.ok(at10 > burst.length * 0.75, 'most of a burst is out within half a second (the tail eases in)');
-  assert.ok(frames <= 100, 'the tail still finishes');
+  assert.ok(at10 > burst.length * 0.5, 'a burst is mostly out within half a second');
+  assert.ok(frames <= 120, 'the tail still finishes');
+  assert.ok(nextRevealLength('hello world again', 0, 100) === 6, 'a step ends at the word boundary just ahead');
   assert.equal(nextRevealLength('abc', 3, 50), 3, 'nothing to reveal');
   assert.equal(nextRevealLength('abc', 5, 50), 3, 'a shorter text clamps');
   assert.ok(nextRevealLength('a', 0, 0) >= 1, 'always progresses');

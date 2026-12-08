@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { projectsApi, projectsRevision, rememberProject, type Evidence, type Project } from '$lib/projects';
-	import { applyProposal, type Proposal } from '$lib/project-proposals';
+	import { applyProposal, proposalUnit, type Proposal } from '$lib/project-proposals';
 
 	// Approval cards for project changes the model proposed. Nothing runs until the owner presses 적용.
 	let { proposals, chatId, messageId }: { proposals: Proposal[]; chatId?: string; messageId: string } = $props();
@@ -55,7 +55,7 @@
 			<header>
 				<span class="kind">{proposal.op === 'add_evidence' ? '추가 제안' : proposal.op === 'move_evidence' ? '이동 제안' : '삭제 제안'}</span>
 				<b>
-					{#if proposal.op === 'add_evidence'}{proposal.newProject ? `새 프로젝트 “${proposal.newProject.name}”를 만들고` : `프로젝트 “${names[proposal.project!] ?? '…'}”에`} 논문 {proposal.papers.length}편 담기{proposal.claim ? ` · 주장 “${proposal.claim}”` : ''}
+					{#if proposal.op === 'add_evidence'}{proposal.newProject ? `새 프로젝트 “${proposal.newProject.name}”를 만들고` : `프로젝트 “${names[proposal.project!] ?? '…'}”에`} {proposalUnit(proposal.papers).noun} {proposal.papers.length}{proposalUnit(proposal.papers).counter} 담기{proposal.claim ? ` · 주장 “${proposal.claim}”` : ''}
 					{:else if proposal.op === 'move_evidence'}“{names[proposal.project] ?? '…'}”의 근거 {proposal.evidence.length}개를 {proposal.claim ? `주장 “${proposal.claim}”으로` : '미분류로'} 옮기기
 					{:else}“{names[proposal.project] ?? '…'}”의 근거 {proposal.evidence.length}개 지우기{/if}
 				</b>

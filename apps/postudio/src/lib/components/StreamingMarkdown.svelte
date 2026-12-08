@@ -5,7 +5,7 @@ import { nextRevealLength } from '$lib/stream-reveal';
 // Shows `text` as a continuous stream even when it arrives in bursts. Reduced motion shows it as received.
 let { text, pageLinks = false, onpagejump }: { text: string; pageLinks?: boolean; onpagejump?: (page: number) => void } = $props();
 let shown = $state(0);
-const FRAME_MS = 50;
+const FRAME_MS = 33;
 
 $effect(() => {
 	const target = text;
