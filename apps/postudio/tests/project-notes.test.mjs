@@ -39,6 +39,14 @@ test('note proposals are re-validated in the browser and applied only on approva
 	const line = await proposals.applyProposal({ op: 'add_memory', project: P, label: '셋업', text: 'Piper 팔' }, { api, memory: { add: async (project, input) => { mem.push(input); return { label: input.label ?? '기타', text: input.text }; } } });
 	assert.match(line.summary, /메모리에 추가했어요 · 셋업: Piper 팔/);
 	assert.equal(proposals.readProposal({ op: 'add_memory', project: P, label: '비밀', text: 'x' }).label, undefined);
+	const L = 'b'.repeat(32), ops = [];
+	const store2 = { add: async () => ({}), change: async (project, id, input) => { ops.push(['change', id, input]); return { label: input.label ?? '셋업', text: input.text }; }, remove: async (project, id) => { ops.push(['remove', id]); } };
+	assert.equal(proposals.readProposal({ op: 'update_memory', project: P, line: L }), null, 'an edit needs a change');
+	assert.equal(proposals.readProposal({ op: 'remove_memory', project: P, line: 'nope' }), null);
+	const fixed = await proposals.applyProposal({ op: 'update_memory', project: P, line: L, text: '손목 F/T 6축' }, { api, memory: store2 });
+	assert.match(fixed.summary, /메모리를 고쳤어요 · 셋업: 손목 F\/T 6축/);
+	await proposals.applyProposal({ op: 'remove_memory', project: P, line: L }, { api, memory: store2 });
+	assert.deepEqual(ops, [['change', L, { text: '손목 F/T 6축' }], ['remove', L]]);
 	const edited = await proposals.applyProposal({ op: 'update_note', project: P, note: 'N-7', status: 'review' }, { api, notes: store });
 	assert.equal(edited.noteId, 'N-7');
 	assert.deepEqual(calls[1], ['N-7', { status: 'review' }]);

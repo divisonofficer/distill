@@ -75,6 +75,21 @@
 		try { await memoryApi.remove(project.id, line.id); memory = memory.filter((l) => l.id !== line.id); memHistory = null; showProjectToast('메모리에서 지웠어요 · 기록에 남아요', [{ label: '되돌리기', run: async () => { memory = [...memory, await memoryApi.add(project.id, { label: line.label, text: line.text })]; } }]); }
 		catch (cause) { fail(cause, '지우지 못했어요.'); }
 	}
+	// A chat of its own for keeping the memory current, one per project; the model sees every line with its id.
+	let openingMemoryChat = $state(false);
+	async function memoryChat() {
+		if (openingMemoryChat) return;
+		openingMemoryChat = true;
+		try {
+			const existing = await fetch(`/api/projects/${encodeURIComponent(project.id)}/memory/chat`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : { chatId: null })) as { chatId: string | null };
+			if (existing.chatId) { await goto(`/c/${encodeURIComponent(existing.chatId)}`); return; }
+			const chat = parseCreatedChat(await postJson<unknown>('/api/chats', {}));
+			const linked = await fetch(`/api/chats/${encodeURIComponent(chat.chatId)}/project`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: project.id, purpose: 'memory' }) });
+			if (!linked.ok) throw new Error('메모리 채팅을 만들지 못했어요.');
+			setChatDraft(chat.chatId, memory.length ? '프로젝트 메모리를 같이 정리하자. 지금 줄들을 보고 오래됐거나 겹치는 건 없는지, 빠진 사실은 없는지 짚어 줘.' : '이 프로젝트의 메모리를 같이 채우자. 셋업, 데이터, 제약, 용어를 하나씩 물어봐 줘.');
+			await goto(`/c/${encodeURIComponent(chat.chatId)}`);
+		} catch (cause) { fail(cause, '메모리 채팅을 열지 못했어요.'); } finally { openingMemoryChat = false; }
+	}
 	async function toggleHistory() { if (memHistory) { memHistory = null; return; } try { memHistory = await memoryApi.history(project.id); } catch (cause) { fail(cause, '기록을 불러오지 못했어요.'); } }
 
 	// ---- quick capture and notes ----
@@ -186,7 +201,7 @@
 <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
 	<div class="flex min-w-0 flex-col gap-3">
 		<section class="flex flex-col gap-1.5 rounded-xl border border-violet-200 bg-violet-50/40 p-3" aria-label="프로젝트 메모리">
-			<h3 class="flex items-center gap-1.5 text-[12.5px] font-bold text-violet-800">📌 프로젝트 메모리<small class="font-medium text-neutral-400">· 채팅에 늘 함께 들어가요 · {memory.length}/{MEMORY_MAX}줄</small><button type="button" class="ml-auto rounded px-1 text-xs font-semibold" onclick={toggleHistory}>기록</button></h3>
+			<h3 class="flex items-center gap-1.5 text-[12.5px] font-bold text-violet-800">📌 프로젝트 메모리<small class="font-medium text-neutral-400">· 채팅에 늘 함께 들어가요 · {memory.length}/{MEMORY_MAX}줄</small><button type="button" class="ml-auto rounded px-1 text-xs font-semibold" onclick={memoryChat} disabled={openingMemoryChat} title="메모리를 대화로 정리해요. 모델이 줄을 추가·수정·삭제하자고 제안하면 하나씩 승인해요.">💬 메모리 정리 채팅</button><button type="button" class="rounded px-1 text-xs font-semibold" onclick={toggleHistory}>기록</button></h3>
 			<ul class="flex flex-col gap-0.5">
 				{#each memory as line (line.id)}
 					<li class="group flex items-baseline gap-2 text-[12.5px] leading-snug"><b class="w-11 shrink-0 text-[11.5px] text-neutral-400">{line.label}</b><span class="min-w-0 flex-1">{line.text}</span>

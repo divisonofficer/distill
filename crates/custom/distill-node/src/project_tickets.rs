@@ -277,6 +277,8 @@ struct CreateTicket {
     #[serde(default)]
     evidence_ids: Vec<String>,
     after_id: Option<String>,
+    /// The chat this ticket was made from (an approval card in that chat), shown on the ticket.
+    chat_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -349,6 +351,8 @@ struct ChatLinkIn {
     project_id: String,
     ticket_id: Option<String>,
     note_id: Option<String>,
+    /// `memory`: the chat that maintains the project memory.
+    purpose: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -447,10 +451,18 @@ pub(crate) fn tickets(conn: &Connection, project: &str, only: Option<i64>) -> R<
         links.entry(seq).or_default().push(id);
     }
     let mut chats: HashMap<i64, Vec<String>> = HashMap::new();
-    let mut stmt = conn.prepare("SELECT ticket_seq,chat_id FROM chat_link WHERE project_id = ?1 AND ticket_seq IS NOT NULL ORDER BY created_at")?;
+    let mut stmt = conn.prepare(
+        "SELECT ticket_seq,chat_id FROM (
+            SELECT ticket_seq,chat_id,created_at FROM chat_link WHERE project_id = ?1 AND ticket_seq IS NOT NULL
+            UNION ALL SELECT ticket_seq,chat_id,created_at FROM ticket_chat WHERE project_id = ?1
+         ) ORDER BY created_at",
+    )?;
     for row in stmt.query_map([project], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
         let (seq, id) = row?;
-        chats.entry(seq).or_default().push(id);
+        let list = chats.entry(seq).or_default();
+        if !list.contains(&id) {
+            list.push(id);
+        }
     }
     let mut stmt = conn.prepare(
         "SELECT seq,title,body,kind,status,due,sprint_id,claim_id,created_at,updated_at,done_at,version FROM ticket
@@ -544,7 +556,7 @@ fn place(conn: &Connection, project: &str, status: &str, without: Option<i64>, b
 
 /// A ticket made from a note: title, description and the evidence the note points at.
 pub(crate) fn create_from_note(conn: &mut Connection, project: &str, title: String, body: String, kind: Option<String>, evidence_ids: Vec<String>) -> R<Ticket> {
-    create_ticket(conn, project, CreateTicket { title, kind, status: None, due: None, sprint_id: None, claim_id: None, body: Some(body), evidence_ids, after_id: None })
+    create_ticket(conn, project, CreateTicket { title, kind, status: None, due: None, sprint_id: None, claim_id: None, body: Some(body), evidence_ids, after_id: None, chat_id: None })
 }
 
 fn create_ticket(conn: &mut Connection, project: &str, input: CreateTicket) -> R<Ticket> {
@@ -592,6 +604,13 @@ fn create_ticket(conn: &mut Connection, project: &str, input: CreateTicket) -> R
         tx.execute("INSERT OR IGNORE INTO ticket_evidence(project_id,ticket_seq,evidence_id) VALUES (?1,?2,?3)", params![project, seq, id])?;
     }
     log(&tx, project, Some(seq), "created", &title)?;
+    if let Some(chat) = &input.chat_id {
+        if !(8..=64).contains(&chat.len()) || !chat.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return Err(E::Bad("invalid_chat_id"));
+        }
+        tx.execute("INSERT OR IGNORE INTO ticket_chat(project_id,ticket_seq,chat_id,created_at) VALUES (?1,?2,?3,?4)", params![project, seq, chat, now])?;
+        log(&tx, project, Some(seq), "chat", chat)?;
+    }
     let ticket = one_ticket(&tx, project, seq)?;
     tx.commit()?;
     Ok(ticket)
@@ -966,16 +985,21 @@ fn set_chat_link(conn: &mut Connection, chat_id: &str, input: ChatLinkIn) -> R<V
         }
         None => None,
     };
+    let purpose = match input.purpose.as_deref() {
+        None => None,
+        Some("memory") => Some("memory"),
+        Some(_) => return Err(E::Bad("invalid_purpose")),
+    };
     tx.execute(
-        "INSERT INTO chat_link(chat_id,project_id,ticket_seq,note_seq,created_at) VALUES (?1,?2,?3,?4,?5)
-         ON CONFLICT(chat_id) DO UPDATE SET project_id=?2, ticket_seq=?3, note_seq=?4",
-        params![chat_id, input.project_id, seq, note_seq, now_ms()],
+        "INSERT INTO chat_link(chat_id,project_id,ticket_seq,note_seq,purpose,created_at) VALUES (?1,?2,?3,?4,?5,?6)
+         ON CONFLICT(chat_id) DO UPDATE SET project_id=?2, ticket_seq=?3, note_seq=?4, purpose=?5",
+        params![chat_id, input.project_id, seq, note_seq, purpose, now_ms()],
     )?;
     if let Some(seq) = seq {
         log(&tx, &input.project_id, Some(seq), "chat", chat_id)?;
     }
     tx.commit()?;
-    Ok(json!({"chatId": chat_id, "projectId": input.project_id, "ticketId": seq.map(|s| format!("T-{s}")), "noteId": note_seq.map(|s| format!("N-{s}"))}))
+    Ok(json!({"chatId": chat_id, "projectId": input.project_id, "ticketId": seq.map(|s| format!("T-{s}")), "noteId": note_seq.map(|s| format!("N-{s}")), "purpose": purpose}))
 }
 
 /// The link of one chat, for the node's prompt and the chat screen.
@@ -1333,10 +1357,15 @@ async fn get_activity(State(db): Db_, Path(id): Path<String>, Query(q): Query<Ra
 }
 
 async fn get_chat_link(State(db): Db_, Path(chat_id): Path<String>) -> Response {
-    exec(&db, StatusCode::OK, move |c| Ok(match chat_link(c, &chat_id) {
-        Some((project, seq)) => json!({"projectId": project, "ticketId": seq.map(|s| format!("T-{s}"))}),
-        None => json!({"projectId": null, "ticketId": null}),
-    }))
+    exec(&db, StatusCode::OK, move |c| {
+        let row: Option<(String, Option<i64>, Option<i64>, Option<String>)> = c
+            .query_row("SELECT project_id,ticket_seq,note_seq,purpose FROM chat_link WHERE chat_id = ?1", [&chat_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()?;
+        Ok(match row {
+            Some((project, ticket, note, purpose)) => json!({"projectId": project, "ticketId": ticket.map(|s| format!("T-{s}")), "noteId": note.map(|s| format!("N-{s}")), "purpose": purpose}),
+            None => json!({"projectId": null, "ticketId": null, "noteId": null, "purpose": null}),
+        })
+    })
     .await
 }
 
@@ -1542,5 +1571,11 @@ mod tests {
         assert_eq!(after_restart["tickets"].as_array().unwrap().len(), 2);
         let (_, next) = call(&restarted, "POST", &format!("/api/projects/{p}/tickets"), &[], Some(json!({"title": "새 티켓"}))).await;
         assert_eq!(next["id"], "T-4", "a deleted number is never reused");
+        // a ticket made from a chat lists that chat, even when the chat later makes another ticket
+        let from_chat = "MadeFromChat0001";
+        let (_, a) = call(&restarted, "POST", &format!("/api/projects/{p}/tickets"), &[], Some(json!({"title": "채팅에서 만든 첫째", "chatId": from_chat}))).await;
+        let (_, b) = call(&restarted, "POST", &format!("/api/projects/{p}/tickets"), &[], Some(json!({"title": "채팅에서 만든 둘째", "chatId": from_chat}))).await;
+        assert_eq!((a["chatIds"].clone(), b["chatIds"].clone()), (json!([from_chat]), json!([from_chat])));
+        assert_eq!(call(&restarted, "POST", &format!("/api/projects/{p}/tickets"), &[], Some(json!({"title": "x", "chatId": "bad id"}))).await.0, StatusCode::UNPROCESSABLE_ENTITY);
     }
 }

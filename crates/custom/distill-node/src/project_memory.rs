@@ -101,6 +101,7 @@ pub fn router(db: Arc<Db>) -> Router {
     Router::new()
         .route("/api/projects/{id}/memory", get(list).post(add_route).layer(small.clone()))
         .route("/api/projects/{id}/memory/history", get(history_route))
+        .route("/api/projects/{id}/memory/chat", get(chat_route))
         .route("/api/projects/{id}/memory/{lid}", patch(change_route).delete(delete_route).layer(small))
         .with_state(db)
 }
@@ -129,6 +130,19 @@ async fn history_route(State(db): State<Arc<Db>>, Path(id): Path<String>) -> Res
         let mut stmt = c.prepare("SELECT action,label,text,at FROM memory_history WHERE project_id = ?1 ORDER BY id DESC LIMIT 50")?;
         let rows: Vec<serde_json::Value> = stmt.query_map([&id], |r| Ok(json!({"action": r.get::<_, String>(0)?, "label": r.get::<_, String>(1)?, "text": r.get::<_, String>(2)?, "at": r.get::<_, i64>(3)?})))?.collect::<Result<_, _>>()?;
         Ok(json!({"history": rows}))
+    })
+    .await
+}
+
+/// The chat that maintains this project's memory, if one was started.
+async fn chat_route(State(db): State<Arc<Db>>, Path(id): Path<String>) -> Response {
+    if !valid_project_id(&id) {
+        return bad();
+    }
+    exec(&db, StatusCode::OK, move |c| {
+        project_exists(c, &id)?;
+        let chat: Option<String> = c.query_row("SELECT chat_id FROM chat_link WHERE project_id = ?1 AND purpose = 'memory' ORDER BY created_at LIMIT 1", [&id], |r| r.get(0)).optional()?;
+        Ok(json!({"chatId": chat}))
     })
     .await
 }

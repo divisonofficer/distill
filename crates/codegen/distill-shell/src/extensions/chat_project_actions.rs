@@ -115,6 +115,19 @@ enum Action {
         label: Option<String>,
         text: String,
     },
+    /// Corrects one memory line (the memory chat sees the line ids).
+    UpdateMemory {
+        project: String,
+        line: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    RemoveMemory {
+        project: String,
+        line: String,
+    },
     /// Edits an idea or question note (a decision is never edited).
     UpdateNote {
         project: String,
@@ -212,6 +225,14 @@ fn valid(action: &Action) -> bool {
         Action::AddMemory { project, label, text } => {
             hex32(project) && text_ok(text, 200) && label.as_deref().is_none_or(|l| matches!(l, "셋업" | "데이터" | "제약" | "용어" | "사람" | "기타"))
         }
+        Action::UpdateMemory { project, line, label, text } => {
+            hex32(project)
+                && hex32(line)
+                && (label.is_some() || text.is_some())
+                && text.as_deref().is_none_or(|t| text_ok(t, 200))
+                && label.as_deref().is_none_or(|l| matches!(l, "셋업" | "데이터" | "제약" | "용어" | "사람" | "기타"))
+        }
+        Action::RemoveMemory { project, line } => hex32(project) && hex32(line),
         Action::UpdateNote { project, note, title, body, status } => {
             hex32(project)
                 && note_ref_ok(note)
@@ -281,6 +302,7 @@ fn normalize(action: &mut Action) {
             tidy_opt(body, MAX_TICKET_BODY);
         }
         Action::AddMemory { text, .. } => tidy(text, 200),
+        Action::UpdateMemory { text, .. } => tidy_opt(text, 200),
         Action::CreateTicket { title, claim, body, checklist, evidence, .. } => {
             tidy(title, 200);
             tidy_opt(claim, 200);
@@ -670,5 +692,20 @@ mod tests {
         let open = validate_with("[[POSTUDIO_PROJECT_ACTION {\"op\":\"create_note\"\n본문 문장입니다", true, &known);
         assert!(open.contains("본문 문장입니다") && open.contains("끝에 ]] 가 없어요"), "{open}");
         assert_eq!(known_projects("x\n<project id=\"0123456789abcdef0123456789abcdef\" name=\"A &amp; B\" question=\"q\">"), vec![(P.to_owned(), "A & B".to_owned())]);
+    }
+
+    #[test]
+    fn memory_edit_proposals_are_validated() {
+        let update = format!(r#"{{"op":"update_memory","project":"{P}","line":"{P}","text":"Piper 팔 + 손목 F/T"}}"#);
+        let remove = format!(r#"{{"op":"remove_memory","project":"{P}","line":"{P}"}}"#);
+        assert_eq!(validate(&format!("{}\n{}", line(&update), line(&remove)), true).matches(RECEIPT).count(), 2);
+        for bad in [
+            format!(r#"{{"op":"update_memory","project":"{P}","line":"{P}"}}"#),
+            format!(r#"{{"op":"update_memory","project":"{P}","line":"3","text":"x"}}"#),
+            format!(r#"{{"op":"update_memory","project":"{P}","line":"{P}","label":"비밀"}}"#),
+            format!(r#"{{"op":"remove_memory","project":"{P}","line":"nope"}}"#),
+        ] {
+            assert!(!validate(&format!("답\n{}", line(&bad)), true).contains(RECEIPT), "{bad}");
+        }
     }
 }

@@ -19,9 +19,11 @@ export type Proposal =
 	| { op: 'move_ticket'; project: string; ticket: string; status: TicketStatus }
 	| { op: 'create_note'; project: string; kind: NoteKind; title: string; body?: string; status?: string; links?: NoteLink[] }
 	| { op: 'update_note'; project: string; note: string; title?: string; body?: string; status?: string }
-	| { op: 'add_memory'; project: string; label?: string; text: string };
+	| { op: 'add_memory'; project: string; label?: string; text: string }
+	| { op: 'update_memory'; project: string; line: string; label?: string; text?: string }
+	| { op: 'remove_memory'; project: string; line: string };
 export const isTicketOp = (proposal: Proposal): proposal is Extract<Proposal, { op: 'create_ticket' | 'update_ticket' | 'move_ticket' }> => proposal.op.endsWith('_ticket');
-export const isNoteOp = (proposal: Proposal): proposal is Extract<Proposal, { op: 'create_note' | 'update_note' | 'add_memory' }> => proposal.op.endsWith('_note') || proposal.op === 'add_memory';
+export const isNoteOp = (proposal: Proposal): proposal is Extract<Proposal, { op: 'create_note' | 'update_note' | 'add_memory' | 'update_memory' | 'remove_memory' }> => proposal.op.endsWith('_note') || proposal.op.endsWith('_memory');
 
 const RECEIPT = '[[POSTUDIO_PROJECT_PROPOSAL_V1 ';
 const hex32 = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
@@ -76,6 +78,10 @@ export function readProposal(value: unknown): Proposal | null {
 		return { op: 'create_note', project: p.project, kind: p.kind, title: String(p.title).trim(), ...(text(p.body, 6000) ? { body: String(p.body).trim() } : {}), ...(status ? { status } : {}), ...(links.length ? { links } : {}) };
 	}
 	if (p.op === 'add_memory' && hex32(p.project) && text(p.text, 200)) return { op: 'add_memory', project: p.project, ...(typeof p.label === 'string' && (MEMORY_LABELS as readonly string[]).includes(p.label) ? { label: p.label } : {}), text: String(p.text).trim() };
+	if (p.op === 'update_memory' && hex32(p.project) && hex32(p.line) && (text(p.text, 200) || p.label !== undefined)) {
+		return { op: 'update_memory', project: p.project, line: p.line, ...(typeof p.label === 'string' && (MEMORY_LABELS as readonly string[]).includes(p.label) ? { label: p.label } : {}), ...(text(p.text, 200) ? { text: String(p.text).trim() } : {}) };
+	}
+	if (p.op === 'remove_memory' && hex32(p.project) && hex32(p.line)) return { op: 'remove_memory', project: p.project, line: p.line };
 	if (p.op === 'update_note' && hex32(p.project) && typeof p.note === 'string' && /^N-[1-9]\d{0,8}$/.test(p.note) && (p.title !== undefined || p.body !== undefined || p.status !== undefined)) {
 		return { op: 'update_note', project: p.project, note: p.note, ...(text(p.title, 200) ? { title: String(p.title).trim() } : {}), ...(text(p.body, 6000) ? { body: String(p.body).trim() } : {}), ...(typeof p.status === 'string' && /^[a-z]{1,16}$/.test(p.status) ? { status: p.status } : {}) };
 	}
@@ -110,7 +116,7 @@ export interface ProposalApi {
 	patchEvidence(id: string, evidenceId: string, patch: { claimId?: string | null }): Promise<Evidence>;
 	removeEvidence(id: string, evidenceId: string): Promise<void>;
 }
-export type ApplyContext = { tickets?: Pick<typeof ticketsApi, 'create' | 'patch' | 'move'>; notes?: Pick<typeof notesApi, 'create' | 'patch'>; memory?: Pick<typeof memoryApi, 'add'>; api: ProposalApi; fetchTitle: (arxivId: string) => Promise<string | null>; chatId?: string; messageId?: string };
+export type ApplyContext = { tickets?: Pick<typeof ticketsApi, 'create' | 'patch' | 'move'>; notes?: Pick<typeof notesApi, 'create' | 'patch'>; memory?: Pick<typeof memoryApi, 'add' | 'change' | 'remove'>; api: ProposalApi; fetchTitle: (arxivId: string) => Promise<string | null>; chatId?: string; messageId?: string };
 export type ApplyResult = { projectId: string; summary: string; ticketId?: string; noteId?: string; memory?: boolean };
 
 async function claimId(api: ProposalApi, project: Project, title: string | null | undefined): Promise<string | null> {
@@ -179,14 +185,23 @@ async function applyTicketProposal(proposal: Extract<Proposal, { op: 'create_tic
 	const evidenceIds = (proposal.evidence ?? []).filter((id) => known.has(id));
 	const made = await tickets.create(proposal.project, {
 		title: proposal.title, ...(proposal.kind ? { kind: proposal.kind } : {}), ...(proposal.status ? { status: proposal.status } : {}), ...(proposal.due ? { due: proposal.due } : {}),
-		...(claim ? { claimId: claim } : {}), ...(proposal.body ? { body: proposal.body } : {}), ...(evidenceIds.length ? { evidenceIds } : {})
+		...(claim ? { claimId: claim } : {}), ...(proposal.body ? { body: proposal.body } : {}), ...(evidenceIds.length ? { evidenceIds } : {}),
+		...(ctx.chatId ? { chatId: ctx.chatId } : {})
 	});
 	if (proposal.checklist?.length) await tickets.patch(proposal.project, made.id, { checklist: proposal.checklist.map((text) => ({ text, done: false })) });
 	return { projectId: proposal.project, ticketId: made.id, summary: `${made.id} “${made.title}” 티켓을 만들었어요` };
 }
 
-async function applyNoteProposal(proposal: Extract<Proposal, { op: 'create_note' | 'update_note' | 'add_memory' }>, ctx: ApplyContext): Promise<ApplyResult> {
+async function applyNoteProposal(proposal: Extract<Proposal, { op: 'create_note' | 'update_note' | 'add_memory' | 'update_memory' | 'remove_memory' }>, ctx: ApplyContext): Promise<ApplyResult> {
 	const notes = ctx.notes ?? notesApi;
+	if (proposal.op === 'update_memory') {
+		const line = await (ctx.memory ?? memoryApi).change(proposal.project, proposal.line, { ...(proposal.label ? { label: proposal.label } : {}), ...(proposal.text ? { text: proposal.text } : {}) });
+		return { projectId: proposal.project, memory: true, summary: `메모리를 고쳤어요 · ${line.label}: ${line.text}` };
+	}
+	if (proposal.op === 'remove_memory') {
+		await (ctx.memory ?? memoryApi).remove(proposal.project, proposal.line);
+		return { projectId: proposal.project, memory: true, summary: '메모리에서 한 줄을 지웠어요 · 기록에 남아요' };
+	}
 	if (proposal.op === 'add_memory') {
 		const line = await (ctx.memory ?? memoryApi).add(proposal.project, { ...(proposal.label ? { label: proposal.label } : {}), text: proposal.text });
 		return { projectId: proposal.project, memory: true, summary: `메모리에 추가했어요 · ${line.label}: ${line.text}` };
@@ -200,6 +215,6 @@ async function applyNoteProposal(proposal: Extract<Proposal, { op: 'create_note'
 	// Links to evidence and claims that no longer exist are dropped instead of failing the whole note.
 	const project = await ctx.api.get(proposal.project);
 	const links = (proposal.links ?? []).filter((link) => (link.kind === 'evidence' ? project.evidence.some((e) => e.id === link.ref) : link.kind === 'claim' ? project.claims.some((c) => c.id === link.ref) : true));
-	const made = await notes.create(proposal.project, { kind: proposal.kind, title: proposal.title, ...(proposal.body ? { body: proposal.body } : {}), ...(proposal.status ? { status: proposal.status } : {}), ...(links.length ? { links } : {}) });
+	const made = await notes.create(proposal.project, { kind: proposal.kind, title: proposal.title, ...(ctx.chatId ? { origin: { kind: 'chat' as const, ref: ctx.chatId, how: '여기서 남김' } } : {}), ...(proposal.body ? { body: proposal.body } : {}), ...(proposal.status ? { status: proposal.status } : {}), ...(links.length ? { links } : {}) });
 	return { projectId: proposal.project, noteId: made.id, summary: `${made.id} “${made.title}”을(를) ${({ idea: '아이디어', question: '질문', decision: '결정' } as const)[proposal.kind]}로 남겼어요` };
 }

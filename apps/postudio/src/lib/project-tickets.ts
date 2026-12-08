@@ -150,7 +150,7 @@ const tk = (project: string, id: string) => `${base(project)}/tickets/${encodeUR
 export type TicketPatch = { title?: string; body?: string; kind?: TicketKind; due?: string | null; sprintId?: string | null; claimId?: string | null; checklist?: { id?: string; text: string; done: boolean }[] };
 export const ticketsApi = {
 	list: (project: string) => call<{ tickets: Ticket[] }>(`${base(project)}/tickets`, { cache: 'no-store' }).then((r) => r.tickets),
-	create: (project: string, input: { title: string; kind?: TicketKind; status?: TicketStatus; due?: string; sprintId?: string; claimId?: string; body?: string; evidenceIds?: string[]; afterId?: string }) => call<Ticket>(`${base(project)}/tickets`, json('POST', input)),
+	create: (project: string, input: { title: string; kind?: TicketKind; status?: TicketStatus; due?: string; sprintId?: string; claimId?: string; body?: string; evidenceIds?: string[]; afterId?: string; chatId?: string }) => call<Ticket>(`${base(project)}/tickets`, json('POST', input)),
 	patch: (project: string, id: string, patch: TicketPatch, version?: number) => call<Ticket>(tk(project, id), json('PATCH', patch, version === undefined ? {} : { 'If-Match': String(version) })),
 	move: (project: string, id: string, move: { status: TicketStatus; beforeId?: string; afterId?: string; sprintId?: string | null }, version?: number) => call<Ticket>(`${tk(project, id)}/move`, json('POST', move, version === undefined ? {} : { 'If-Match': String(version) })),
 	remove: (project: string, id: string) => call<void>(tk(project, id), json('DELETE')),

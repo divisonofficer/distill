@@ -74,7 +74,11 @@ const KEY = 'postudio.project.current';
 const read = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
 export const currentProjectId = writable<string | null>(typeof localStorage === 'undefined' ? null : read());
 currentProjectId.subscribe((id) => { try { if (id) localStorage.setItem(KEY, id); } catch { /* optional */ } });
-export const rememberProject = (id: string) => currentProjectId.set(id);
+export const rememberProject = (id: string) => {
+	currentProjectId.set(id);
+	// The server keeps the same "last opened" so a chat that is bound to no project assumes it too.
+	void fetch(`/api/projects/${encodeURIComponent(id)}/touch`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => undefined);
+};
 export const currentProject = () => get(currentProjectId);
 
 /** A reader text selection becomes evidence. An uploaded PDF's document key is `upload:<paperId>`. */

@@ -64,6 +64,7 @@ import type { TextFileIn } from '$lib/types';
 import HistorySkeleton from '$lib/components/HistorySkeleton.svelte';
 import Markdown from '$lib/components/Markdown.svelte';
 import StreamingMarkdown from '$lib/components/StreamingMarkdown.svelte';
+import ChatProjectChip from '$lib/components/projects/ChatProjectChip.svelte';
 import ProjectProposals from '$lib/components/projects/ProjectProposals.svelte';
 import { splitProjectProposals } from '$lib/project-proposals';
 import { flushChatLink } from '$lib/project-tickets';
@@ -1166,7 +1167,7 @@ ui.drawerOpen = true;
 {#if live.activity.calls.length}
 <ChatToolActivity calls={live.activity.calls} sources={live.activity.sources} onopenpaper={openChatPaper} live writing={live.activity.writing} />
 {:else if !live.draft.trim()}
-<div role="status" class="mt-2 flex items-center gap-2 text-sm font-medium text-neutral-600 dark:text-neutral-300"><span class="pending-dots" aria-hidden="true"><span></span><span></span><span></span></span>{live.phase === 'pdf' ? '논문 페이지 준비 중' : live.phase === 'writing' ? '답변 작성 중' : '응답 준비 중'}</div>
+<div role="status" class="mt-2 flex items-center gap-2 text-sm font-medium text-neutral-600 dark:text-neutral-300"><span class="pending-dots" aria-hidden="true"><span></span><span></span><span></span></span><span class="think-shimmer">{live.phase === 'pdf' ? '논문 페이지 준비 중' : live.phase === 'writing' ? '답변 작성 중' : '응답 준비 중'}</span></div>
 {/if}
 {#if live.draft.trim()}
 <div class="stream-live break-words text-[15.5px] leading-7" aria-label="작성 중인 답변"><StreamingMarkdown text={live.draft} pageLinks={!!$chatReader.paper} onpagejump={jumpChatPaperPage} /></div>
@@ -1220,6 +1221,7 @@ ui.drawerOpen = true;
 {/if}
 <form class="relative flex flex-col gap-1.5 rounded-[20px] border border-neutral-300 bg-white px-3 pb-2 pt-2.5 shadow-[0_2px_10px_rgba(20,20,30,0.06)] focus-within:border-neutral-500 dark:border-neutral-700 dark:bg-neutral-900" onsubmit={sendMessage}>
 {#if dragDepth > 0}<div class="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 rounded-[26px] border-2 border-dashed border-[#2b59c3] bg-blue-50/95 p-4 text-center text-sm font-semibold text-[#1f48a3] dark:bg-slate-900/95 dark:text-blue-200" role="status">{capabilities?.textAttachments?.supported && !saving && !readingFiles ? '여기에 놓으면 첨부돼요' : '지금은 파일을 첨부할 수 없어요'}<small class="text-xs font-normal">{CHAT_ATTACHMENT_HELP}</small></div>{/if}
+<div class="flex min-w-0 flex-wrap items-center gap-1.5 text-xs"><ChatProjectChip chatId={activeChatId} /></div>
 {#if activePaper}
  <div class="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
   <button type="button" class="inline-flex h-[26px] min-w-0 max-w-full items-center gap-1.5 rounded-full border border-neutral-200 px-2.5 text-neutral-600 aria-pressed:border-[#d7e2fa] aria-pressed:bg-[#f3f6fe] aria-pressed:text-[#1f48a3] dark:border-neutral-700 dark:text-neutral-300 dark:aria-pressed:border-blue-900 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-200" aria-label={paperContext ? '논문 문맥 포함' : '논문 문맥 제외'} aria-pressed={paperContext && !!capabilities?.textAttachments?.supported} disabled={!capabilities?.textAttachments?.supported} onclick={togglePaperContext} title={activePaper.title}>
@@ -1307,6 +1309,9 @@ border-radius: 9999px;
 background: currentColor;
 animation: pending-dot 1.1s ease-in-out infinite;
 }
+.think-shimmer { background: linear-gradient(90deg, #66666b 0%, #66666b 40%, #c4c4ca 50%, #66666b 60%, #66666b 100%) 0 0 / 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: think-shimmer 1.6s linear infinite; }
+@keyframes think-shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+@media (prefers-reduced-motion: reduce) { .think-shimmer { animation: none; color: #66666b; background: none; } }
 .pending-dots > span:nth-child(2) { animation-delay: 0.15s; }
 .pending-dots > span:nth-child(3) { animation-delay: 0.3s; }
 
@@ -1315,20 +1320,7 @@ animation: pending-dot 1.1s ease-in-out infinite;
 40% { opacity: 1; transform: translateY(-3px); }
 }
 
-/* The caret sits at the end of the last line of text instead of on a line of its own. */
-.stream-live :global(.md > :is(p, h1, h2, h3, h4, h5, h6):last-child::after),
-.stream-live :global(.md > :is(ul, ol):last-child > li:last-child::after) {
-content: '';
-display: inline-block;
-width: 1.5px;
-height: 1em;
-margin-left: 2px;
-vertical-align: -0.12em;
-background: currentColor;
-animation: stream-caret 1s steps(2, end) infinite;
-}
 
-@keyframes stream-caret { to { visibility: hidden; } }
 
 @media (hover: hover) and (pointer: fine) {
 article .message-action-chips, article .message-actions { opacity: 0; pointer-events: none; }

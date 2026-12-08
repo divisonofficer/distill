@@ -104,6 +104,14 @@ const MIGRATIONS: &[&str] = &[
      );
      UPDATE note SET status = 'parked' WHERE kind = 'idea' AND status = 'hold';
      UPDATE note SET status = 'active' WHERE kind = 'decision' AND status = 'recorded';",
+    // 5: every chat a ticket came from (a chat can make several tickets; chat_link holds only one).
+    "CREATE TABLE ticket_chat (
+        project_id TEXT NOT NULL, ticket_seq INTEGER NOT NULL, chat_id TEXT NOT NULL, created_at INTEGER NOT NULL,
+        PRIMARY KEY (project_id, ticket_seq, chat_id),
+        FOREIGN KEY (project_id, ticket_seq) REFERENCES ticket(project_id, seq) ON DELETE CASCADE
+     );",
+    // 6: a chat can have a purpose; "memory" marks the chat that keeps the project memory up to date.
+    "ALTER TABLE chat_link ADD COLUMN purpose TEXT;",
 ];
 
 pub struct Db {

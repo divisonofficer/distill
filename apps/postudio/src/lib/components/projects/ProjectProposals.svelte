@@ -3,13 +3,13 @@
 	import { projectsApi, projectsRevision, rememberProject, type Evidence, type Project } from '$lib/projects';
 	import { applyProposal, proposalUnit, type Proposal } from '$lib/project-proposals';
 	import { KIND_LABEL, STATUS_LABEL } from '$lib/project-tickets';
-	import { NOTE_KIND_LABEL, NOTE_STATUS_LABEL } from '$lib/project-notes';
+	import { memoryApi, NOTE_KIND_LABEL, NOTE_STATUS_LABEL } from '$lib/project-notes';
 
 	// Approval cards for project changes the model proposed. Nothing runs until the owner presses 적용.
 	let { proposals, chatId, messageId }: { proposals: Proposal[]; chatId?: string; messageId: string } = $props();
 	type Saved = { status: 'applied' | 'dismissed'; summary?: string; projectId?: string; ticketId?: string; noteId?: string; memory?: boolean };
 	let saved = $state<Record<number, Saved>>({}), busy = $state<number | null>(null), errors = $state<Record<number, string>>({});
-	let names = $state<Record<string, string>>({}), details = $state<Record<string, Project | null>>({}), titles = $state<Record<string, string>>({});
+	let memories = $state<Record<string, { id: string; label: string; text: string }[]>>({}), names = $state<Record<string, string>>({}), details = $state<Record<string, Project | null>>({}), titles = $state<Record<string, string>>({});
 	const key = (index: number) => `postudio.proposal.${messageId}.${index}`;
 
 	async function fetchTitle(arxivId: string): Promise<string | null> {
@@ -27,6 +27,7 @@
 		void (async () => {
 			try { names = Object.fromEntries((await projectsApi.list()).map((p) => [p.id, p.name])); } catch { /* names are a nicety */ }
 			for (const proposal of proposals) {
+				if ((proposal.op === 'update_memory' || proposal.op === 'remove_memory') && !(proposal.project in memories)) { try { memories[proposal.project] = await memoryApi.list(proposal.project); } catch { memories[proposal.project] = []; } }
 				if (proposal.op === 'add_evidence') {
 					for (const paper of proposal.papers) if (!paper.title) void fetchTitle(paper.arxivId);
 				} else if (!(proposal.project in details)) {
@@ -55,9 +56,11 @@
 		{@const state = saved[index]}
 		<section class={['card', state?.status === 'applied' && 'done', proposal.op === 'remove_evidence' && 'danger']} aria-label="제안 {index + 1}">
 			<header>
-				<span class="kind">{proposal.op === 'add_evidence' ? '추가 제안' : proposal.op === 'move_evidence' ? '이동 제안' : proposal.op === 'add_memory' ? '메모리 제안' : proposal.op === 'create_note' ? '노트 제안' : proposal.op === 'update_note' ? '노트 수정 제안' : proposal.op === 'create_ticket' ? '티켓 제안' : proposal.op === 'update_ticket' ? '티켓 수정 제안' : proposal.op === 'move_ticket' ? '티켓 이동 제안' : '삭제 제안'}</span>
+				<span class="kind">{proposal.op === 'add_evidence' ? '추가 제안' : proposal.op === 'move_evidence' ? '이동 제안' : proposal.op === 'update_memory' ? '메모리 수정 제안' : proposal.op === 'remove_memory' ? '메모리 삭제 제안' : proposal.op === 'add_memory' ? '메모리 제안' : proposal.op === 'create_note' ? '노트 제안' : proposal.op === 'update_note' ? '노트 수정 제안' : proposal.op === 'create_ticket' ? '티켓 제안' : proposal.op === 'update_ticket' ? '티켓 수정 제안' : proposal.op === 'move_ticket' ? '티켓 이동 제안' : '삭제 제안'}</span>
 				<b>
-					{#if proposal.op === 'add_memory'}프로젝트 “{names[proposal.project] ?? '…'}”의 메모리에 한 줄 추가
+					{#if proposal.op === 'update_memory'}프로젝트 “{names[proposal.project] ?? '…'}”의 메모리 한 줄 고치기
+					{:else if proposal.op === 'remove_memory'}프로젝트 “{names[proposal.project] ?? '…'}”의 메모리 한 줄 지우기
+					{:else if proposal.op === 'add_memory'}프로젝트 “{names[proposal.project] ?? '…'}”의 메모리에 한 줄 추가
 					{:else if proposal.op === 'create_note'}프로젝트 “{names[proposal.project] ?? '…'}”에 {NOTE_KIND_LABEL[proposal.kind]} 남기기: {proposal.title}
 					{:else if proposal.op === 'update_note'}“{names[proposal.project] ?? '…'}”의 {proposal.note} 고치기
 					{:else if proposal.op === 'create_ticket'}프로젝트 “{names[proposal.project] ?? '…'}”에 티켓 만들기: {proposal.title}
@@ -69,7 +72,11 @@
 				</b>
 			</header>
 			<ul>
-				{#if proposal.op === 'add_memory'}
+				{#if proposal.op === 'update_memory' || proposal.op === 'remove_memory'}
+					{@const before = memories[proposal.project]?.find((l) => l.id === proposal.line)}
+					<li>{#if before}<span class="t" style="color:#8a8a90;text-decoration:line-through">{before.label}: {before.text}</span>{:else}<span class="t missing">이미 없거나 바뀐 줄이에요</span>{/if}
+						{#if proposal.op === 'update_memory'}<span class="t">→ {proposal.label ?? before?.label ?? '기타'}: {proposal.text ?? before?.text}</span>{/if}</li>
+				{:else if proposal.op === 'add_memory'}
 					<li><span class="t">{proposal.text}</span><small>{proposal.label ?? '기타'} · 모든 채팅에 늘 함께 들어가요</small></li>
 				{:else if proposal.op === 'create_note'}
 					<li><span class="t">{proposal.title}</span><small>{NOTE_KIND_LABEL[proposal.kind]}{proposal.status ? ` · ${NOTE_STATUS_LABEL[proposal.status] ?? proposal.status}` : ''}{proposal.links?.length ? ` · 연결 ${proposal.links.length}` : ''}</small>

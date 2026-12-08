@@ -222,7 +222,7 @@ impl AcpChatCompleter {
             params["requestId"] = serde_json::Value::String(request_id.clone());
             // Only for owner-validated local completions, like the library bridge itself.
             if let (Some(dir), true) = (&projects_dir, local_context.is_some())
-                && let Some(prompt) = crate::projects::context_prompt(dir).await
+                && let Some(prompt) = crate::projects::context_prompt(dir, local_context.as_ref().map(|(chat, _)| chat.as_str())).await
             {
                 params["projectContext"] = serde_json::Value::String(prompt);
             }
