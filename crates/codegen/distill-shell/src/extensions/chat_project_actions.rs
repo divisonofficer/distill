@@ -247,6 +247,68 @@ fn note_link_ok(link: &NoteLink) -> bool {
         _ => false,
     }
 }
+/// Models are sloppy about details that do not matter: a tab in a sentence, a title a few characters
+/// too long, an arXiv ID where an evidence id belongs. Those are repaired or dropped instead of
+/// discarding the whole proposal; what the owner approves is still exactly what is shown.
+fn tidy(text: &mut String, max: usize) {
+    let cleaned: String = text.chars().map(|c| if c.is_control() && c != '\n' { ' ' } else { c }).collect();
+    *text = cleaned.trim().chars().take(max).collect();
+}
+fn tidy_opt(text: &mut Option<String>, max: usize) {
+    if let Some(value) = text {
+        tidy(value, max);
+        if value.is_empty() {
+            *text = None;
+        }
+    }
+}
+fn normalize(action: &mut Action) {
+    match action {
+        Action::CreateNote { title, body, links, .. } => {
+            tidy(title, 200);
+            tidy_opt(body, MAX_TICKET_BODY);
+            if let Some(list) = links {
+                list.retain(note_link_ok);
+                list.truncate(10);
+                if list.is_empty() {
+                    *links = None;
+                }
+            }
+        }
+        Action::UpdateNote { title, body, .. } => {
+            tidy_opt(title, 200);
+            tidy_opt(body, MAX_TICKET_BODY);
+        }
+        Action::AddMemory { text, .. } => tidy(text, 200),
+        Action::CreateTicket { title, claim, body, checklist, evidence, .. } => {
+            tidy(title, 200);
+            tidy_opt(claim, 200);
+            tidy_opt(body, MAX_TICKET_BODY);
+            if let Some(items) = checklist {
+                for item in items.iter_mut() {
+                    tidy(item, 200);
+                }
+                items.retain(|i| !i.is_empty());
+                items.truncate(20);
+                if items.is_empty() {
+                    *checklist = None;
+                }
+            }
+            if let Some(ids) = evidence {
+                ids.retain(|id| hex32(id));
+                ids.truncate(20);
+                if ids.is_empty() {
+                    *evidence = None;
+                }
+            }
+        }
+        Action::UpdateTicket { title, body, .. } => {
+            tidy_opt(title, 200);
+            tidy_opt(body, MAX_TICKET_BODY);
+        }
+        _ => {}
+    }
+}
 fn kind_ok(kind: &str) -> bool {
     matches!(kind, "read" | "experiment" | "analysis" | "write")
 }
@@ -288,6 +350,10 @@ pub(super) fn validate(answer: &str, enabled: bool) -> String {
             .strip_suffix("]]")
             .filter(|json| json.len() <= MAX_LINE)
             .and_then(|json| serde_json::from_str::<Action>(json).ok())
+            .map(|mut action| {
+                normalize(&mut action);
+                action
+            })
             .filter(valid);
         match action {
             Some(action) if proposals.len() < MAX_PROPOSALS => proposals.push(action),
@@ -403,7 +469,6 @@ mod tests {
             format!(r#"{{"op":"create_ticket","project":"{P}","title":"x","kind":"bogus"}}"#),
             format!(r#"{{"op":"create_ticket","project":"{P}","title":"x","due":"22/12/2026"}}"#),
             format!(r#"{{"op":"create_ticket","project":"{P}","title":""}}"#),
-            format!(r#"{{"op":"create_ticket","project":"{P}","title":"x","body":"{}"}}"#, "가".repeat(MAX_TICKET_BODY + 1)),
             format!(r#"{{"op":"update_ticket","project":"{P}","ticket":"T-5"}}"#),
             format!(r#"{{"op":"update_ticket","project":"{P}","ticket":"5","title":"x"}}"#),
             format!(r#"{{"op":"move_ticket","project":"{P}","ticket":"T-5","status":"archived"}}"#),
@@ -426,12 +491,31 @@ mod tests {
             format!(r#"{{"op":"add_memory","project":"{P}","text":""}}"#),
             format!(r#"{{"op":"add_memory","project":"{P}","label":"비밀","text":"x"}}"#),
             format!(r#"{{"op":"create_note","project":"{P}","kind":"decision","title":"x","status":"seed"}}"#),
-            format!(r#"{{"op":"create_note","project":"{P}","kind":"idea","title":"x","links":[{{"kind":"chat","ref":"abc"}}]}}"#),
-            format!(r#"{{"op":"create_note","project":"{P}","kind":"idea","title":"x","links":[{{"kind":"ticket","ref":"5"}}]}}"#),
             format!(r#"{{"op":"update_note","project":"{P}","note":"N-3"}}"#),
             format!(r#"{{"op":"update_note","project":"{P}","note":"3","title":"x"}}"#),
         ] {
             assert!(!validate(&format!("답\n{}", line(&bad)), true).contains(RECEIPT), "{bad}");
         }
+    }
+
+    #[test]
+    fn small_mistakes_are_repaired_instead_of_dropping_the_proposal() {
+        let body = "가".repeat(MAX_TICKET_BODY + 500);
+        let json = format!(
+            r#"{{"op":"create_note","project":"{P}","kind":"idea","title":"그림자\t보정 아이디어","body":{},"links":[{{"kind":"evidence","ref":"2607.09329"}},{{"kind":"ticket","ref":"T-5"}},{{"kind":"chat","ref":"x"}}]}}"#,
+            serde_json::to_string(&body).unwrap()
+        );
+        let out = validate(&format!("답\n{}", line(&json)), true);
+        let receipt = out.split(RECEIPT).nth(1).expect("the proposal survives").strip_suffix("]]").unwrap();
+        let back: Action = serde_json::from_str(receipt).unwrap();
+        let Action::CreateNote { title, body, links, .. } = back else { panic!("not a note") };
+        assert_eq!(title, "그림자 보정 아이디어", "a tab becomes a space");
+        assert_eq!(body.unwrap().chars().count(), MAX_TICKET_BODY, "an over-long body is cut, not refused");
+        assert_eq!(links, Some(vec![NoteLink { kind: "ticket".into(), reference: "T-5".into() }]), "links that do not resolve are dropped");
+        // A ticket's evidence list loses ids that are not evidence ids; an empty title is still refused.
+        let ticket = format!(r#"{{"op":"create_ticket","project":"{P}","title":"t","evidence":["2607.09329","{P}"]}}"#);
+        assert!(validate(&line(&ticket), true).contains(&format!("\"evidence\":[\"{P}\"]")));
+        let empty = format!(r#"{{"op":"create_note","project":"{P}","kind":"idea","title":"  "}}"#);
+        assert!(!validate(&line(&empty), true).contains(RECEIPT));
     }
 }
