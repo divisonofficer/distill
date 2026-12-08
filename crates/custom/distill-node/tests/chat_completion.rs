@@ -637,6 +637,7 @@ async fn acp_progress_is_correlated_and_received_before_final_response() {
             .complete_with_progress(
                 "model-progress".into(),
                 vec![CompletionPromptMessage {
+                    image_refs: vec![],
                     role: "user".into(),
                     text: "hello".into(),
                 }],
@@ -746,6 +747,7 @@ async fn acp_completer_uses_keeper_recovered_child() {
         .complete(
             "model-recovered".into(),
             vec![CompletionPromptMessage {
+                image_refs: vec![],
                 role: "user".into(),
                 text: "hello".into(),
             }],

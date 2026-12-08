@@ -13,6 +13,14 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+/// Extra read-only tools served on the same loopback bridge, supplied by the node. `run` gets
+/// `(chat_id, tool name, arguments)` and must report model-caused problems inside its JSON result.
+#[derive(Clone)]
+pub struct ExtraReader {
+    pub handles: fn(&str) -> bool,
+    pub run: Arc<dyn Fn(&str, &str, &str) -> Value + Send + Sync>,
+}
+
 pub struct LocalBridge {
     pub capability: BridgeCapability,
     active: Arc<AtomicBool>,
@@ -32,6 +40,16 @@ impl LocalBridge {
         provenance: Option<(String, String)>,
         request_id: String,
     ) -> Result<Option<Self>, LibraryError> {
+        Self::for_local_completion_with_reader(store, provenance, request_id, None).await
+    }
+
+    /// Like `for_local_completion`, plus read-only tools the node serves for this one completion.
+    pub async fn for_local_completion_with_reader(
+        store: Option<LibraryStore>,
+        provenance: Option<(String, String)>,
+        request_id: String,
+        extra: Option<ExtraReader>,
+    ) -> Result<Option<Self>, LibraryError> {
         let (Some(store), Some((chat_id, message_id))) = (store, provenance) else {
             return Ok(None);
         };
@@ -41,7 +59,7 @@ impl LocalBridge {
             .as_millis()
             .try_into()
             .map_err(|_| LibraryError("library_bridge_unavailable"))?;
-        Self::start(
+        Self::start_with_reader(
             store,
             ExecutionContext {
                 request_id,
@@ -50,6 +68,7 @@ impl LocalBridge {
                 message_id,
                 at_unix_ms,
             },
+            extra,
         )
         .await
         .map(Some)
@@ -60,6 +79,14 @@ impl LocalBridge {
     pub async fn start(
         store: LibraryStore,
         context: ExecutionContext,
+    ) -> Result<Self, LibraryError> {
+        Self::start_with_reader(store, context, None).await
+    }
+
+    pub async fn start_with_reader(
+        store: LibraryStore,
+        context: ExecutionContext,
+        extra: Option<ExtraReader>,
     ) -> Result<Self, LibraryError> {
         use ring::rand::SecureRandom as _;
         let mut secret = [0u8; 32];
@@ -162,8 +189,17 @@ impl LocalBridge {
                     }
                     BridgeOperation::Read { name, arguments } => {
                         read_count += 1;
-                        if read_count > 16 {
+                        if read_count > 32 {
                             Err(LibraryError("library_tool_budget"))
+                        } else if let Some(reader) = extra.clone().filter(|reader| (reader.handles)(&name)) {
+                            // Extra tools report model-caused problems as `{"error": ..}` results,
+                            // never as bridge failures, so one wrong id cannot abort the answer.
+                            let chat_id = cap.context.chat_id.clone();
+                            tokio::task::spawn_blocking(move || {
+                                Ok((reader.run)(&chat_id, &name, &arguments))
+                            })
+                            .await
+                            .unwrap_or(Err(LibraryError("library_unavailable")))
                         } else {
                             let store = store.clone();
                             tokio::task::spawn_blocking(move || {

@@ -21,6 +21,8 @@ futures-util = { workspace = true }
 gethostname = { workspace = true }
 reqwest = { workspace = true }
 ring = { workspace = true }
+# Same pinned, self-contained SQLite the other crates use; stores the owner's research projects.
+rusqlite = { version = "0.37", features = ["bundled"] }
 libc = { workspace = true }
 tokio-tungstenite = { workspace = true }
 serde = { workspace = true }

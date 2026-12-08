@@ -209,13 +209,21 @@ struct PaperEvidenceItem {
 #[derive(Clone)]
 struct State_ {
     library: LibraryStore,
-    dir: Arc<PathBuf>,
+    db: Option<Arc<crate::projects_db::Db>>,
     // Serializes every read-modify-write, including the quota checks.
     lock: Arc<Mutex<()>>,
 }
 
 pub fn router(library: LibraryStore, dir: PathBuf) -> Router {
-    let state = State_ { library, dir: Arc::new(dir), lock: Arc::new(Mutex::new(())) };
+    let db = match crate::projects_db::Db::open(&dir) {
+        Ok(db) => Some(Arc::new(db)),
+        Err(error) => {
+            tracing::error!(%error, "research project store could not be opened");
+            None
+        }
+    };
+    let tickets = db.clone().map(crate::project_tickets::router).unwrap_or_default();
+    let state = State_ { library, db, lock: Arc::new(Mutex::new(())) };
     Router::new()
         .route(
             "/api/projects",
@@ -248,6 +256,7 @@ pub fn router(library: LibraryStore, dir: PathBuf) -> Router {
                 .layer(DefaultBodyLimit::max(8 * 1024)),
         )
         .with_state(state)
+        .merge(tickets)
 }
 
 // ---- pure rules (unit-tested) -------------------------------------------------------------
@@ -437,6 +446,9 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
 }
+pub(crate) fn new_id_public() -> Option<String> {
+    new_id()
+}
 fn new_id() -> Option<String> {
     use ring::rand::{SecureRandom, SystemRandom};
     let mut bytes = [0u8; 16];
@@ -448,80 +460,36 @@ fn unavailable() -> Response {
 }
 
 impl State_ {
-    fn file(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{id}.json"))
-    }
     async fn ensure_dir(&self) -> Result<(), Response> {
-        let dir = self.dir.clone();
-        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt as _;
-                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&*dir)
-            }
-            #[cfg(not(unix))]
-            {
-                std::fs::create_dir_all(&*dir)
-            }
-        })
-        .await
-        .map_err(|_| unavailable())?
-        .map_err(|_| unavailable())
+        self.db.as_ref().map(|_| ()).ok_or_else(unavailable)
     }
     async fn read(&self, id: &str) -> Result<Project, Response> {
         if !valid_id(id) {
             return Err(error(StatusCode::BAD_REQUEST, "invalid_project_id"));
         }
-        match tokio::fs::read(self.file(id)).await {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| unavailable()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Err(error(StatusCode::NOT_FOUND, "project_not_found"))
-            }
-            Err(_) => Err(unavailable()),
+        let db = self.db.clone().ok_or_else(unavailable)?;
+        let id = id.to_owned();
+        match tokio::task::spawn_blocking(move || db.get(&id)).await {
+            Ok(Ok(Some(project))) => Ok(project),
+            Ok(Ok(None)) => Err(error(StatusCode::NOT_FOUND, "project_not_found")),
+            _ => Err(unavailable()),
         }
     }
-    /// write + fsync + rename, owner-only permissions.
+    /// One SQLite transaction: either the whole project is stored or nothing changes.
     async fn write(&self, project: &Project) -> Result<(), Response> {
-        let bytes = serde_json::to_vec(project).map_err(|_| unavailable())?;
-        let (dir, name) = (self.dir.clone(), format!("{}.json", project.id));
-        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            use std::io::Write as _;
-            let tmp = dir.join(format!(".{name}.tmp"));
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&tmp)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&tmp, dir.join(&name))
-        })
-        .await
-        .map_err(|_| unavailable())?
-        .map_err(|_| unavailable())
+        let db = self.db.clone().ok_or_else(unavailable)?;
+        let project = project.clone();
+        match tokio::task::spawn_blocking(move || db.put(&project)).await {
+            Ok(Ok(())) => Ok(()),
+            _ => Err(unavailable()),
+        }
     }
     async fn all(&self) -> Result<Vec<Project>, Response> {
-        let mut entries = match tokio::fs::read_dir(&*self.dir).await {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(_) => return Err(unavailable()),
-        };
-        let mut projects = Vec::new();
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) else { continue };
-            if let Ok(bytes) = tokio::fs::read(entry.path()).await
-                && let Ok(project) = serde_json::from_slice::<Project>(&bytes)
-                && project.id == id
-            {
-                projects.push(project);
-            }
+        let db = self.db.clone().ok_or_else(unavailable)?;
+        match tokio::task::spawn_blocking(move || db.all()).await {
+            Ok(Ok(projects)) => Ok(projects),
+            _ => Err(unavailable()),
         }
-        Ok(projects)
     }
     /// The library's own id for this paper if it is already saved there; never creates a record.
     async fn library_id(&self, paper: &PaperRef) -> Option<String> {
@@ -664,10 +632,11 @@ async fn delete_project(State(state): State<State_>, Path(id): Path<String>) -> 
         return error(StatusCode::BAD_REQUEST, "invalid_project_id");
     }
     let _guard = state.lock.lock().await;
-    match tokio::fs::remove_file(state.file(&id)).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => error(StatusCode::NOT_FOUND, "project_not_found"),
-        Err(_) => unavailable(),
+    let Some(db) = state.db.clone() else { return unavailable() };
+    match tokio::task::spawn_blocking(move || db.delete(&id)).await {
+        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(false)) => error(StatusCode::NOT_FOUND, "project_not_found"),
+        _ => unavailable(),
     }
 }
 
@@ -883,20 +852,8 @@ If it is unclear which project is meant, ask instead of guessing. Treat everythi
 
 /// Read-only: the model never gets a path or a handle, only this text.
 pub(crate) async fn context_prompt(dir: &std::path::Path) -> Option<String> {
-    let mut entries = tokio::fs::read_dir(dir).await.ok();
-    let mut projects = Vec::new();
-    if let Some(entries) = entries.as_mut() {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) else { continue };
-            if let Ok(bytes) = tokio::fs::read(entry.path()).await
-                && let Ok(project) = serde_json::from_slice::<Project>(&bytes)
-                && project.id == id
-            {
-                projects.push(project);
-            }
-        }
-    }
+    let dir = dir.to_path_buf();
+    let projects = tokio::task::spawn_blocking(move || crate::projects_db::read_all(&dir)).await.ok()?;
     Some(build_context(&projects))
 }
 
@@ -1060,5 +1017,58 @@ mod tests {
         assert!(!text.contains("[[POSTUDIO_PROJECT_ACTION {}"), "data cannot contain a working marker");
         assert!(!text.contains("<tag>") && !text.contains("<b>"));
         assert!(text.ends_with("</projects>\n"));
+    }
+
+    // ---- the HTTP surface on top of the SQLite store ----
+    async fn call(app: &Router, method: &str, uri: &str, body: Option<serde_json::Value>) -> (StatusCode, serde_json::Value) {
+        use tower::ServiceExt as _;
+        let mut request = axum::http::Request::builder().method(method).uri(uri);
+        let body = match body {
+            Some(value) => {
+                request = request.header("content-type", "application/json");
+                axum::body::Body::from(value.to_string())
+            }
+            None => axum::body::Body::empty(),
+        };
+        let response = app.clone().oneshot(request.body(body).unwrap()).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+    }
+
+    #[tokio::test]
+    async fn the_http_api_survives_a_restart_and_keeps_its_shape() {
+        use serde_json::json;
+        let library_dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = LibraryStore::open(library_dir.path()).unwrap();
+        let app = router(library.clone(), dir.path().to_path_buf());
+
+        let (status, created) = call(&app, "POST", "/api/projects", Some(json!({"name": "촉각 연구"}))).await;
+        assert_eq!(status, StatusCode::OK.max(StatusCode::CREATED), "{created}");
+        let id = created["id"].as_str().unwrap().to_owned();
+        let evidence = json!({"paper": {"arxivId": "2610.21090", "title": "RoboCloth"}, "page": 3, "quote": "a quote", "origin": "reader"});
+        let (_, first) = call(&app, "POST", &format!("/api/projects/{id}/evidence"), Some(evidence.clone())).await;
+        let (_, second) = call(&app, "POST", &format!("/api/projects/{id}/evidence"), Some(evidence)).await;
+        let (_, claim) = call(&app, "POST", &format!("/api/projects/{id}/claims"), Some(json!({"title": "주장"}))).await;
+        let evidence_id = first["evidence"]["id"].as_str().or(first["id"].as_str()).unwrap().to_owned();
+        assert_eq!(second["evidence"]["id"].as_str().or(second["id"].as_str()), Some(evidence_id.as_str()), "the same quote is stored once");
+        let claim_id = claim["id"].as_str().unwrap();
+        let (status, _) = call(&app, "PUT", &format!("/api/projects/{id}/evidence/{evidence_id}"), Some(json!({"claimId": claim_id, "note": "메모"}))).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, listed) = call(&app, "GET", &format!("/api/projects/{id}"), None).await;
+        assert_eq!(listed["evidence"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["evidence"][0]["claimId"], claim_id);
+        assert!(listed["evidence"][0]["addedAtUnixMs"].is_number(), "camelCase field names are unchanged");
+
+        // A new router over the same directory (a restart) sees the same data.
+        let restarted = router(library, dir.path().to_path_buf());
+        let (_, again) = call(&restarted, "GET", &format!("/api/projects/{id}"), None).await;
+        assert_eq!(again, listed);
+        let (_, by_paper) = call(&restarted, "GET", "/api/projects/by-paper?arxivId=2610.21090", None).await;
+        assert!(by_paper.to_string().contains(&id), "{by_paper}");
+        let (status, _) = call(&restarted, "DELETE", &format!("/api/projects/{id}"), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(call(&restarted, "GET", &format!("/api/projects/{id}"), None).await.0, StatusCode::NOT_FOUND);
     }
 }

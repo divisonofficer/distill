@@ -21,8 +21,13 @@ pub mod interaction;
 pub mod keeper;
 pub mod library;
 mod library_pdf;
+mod chat_images;
 mod library_upload;
 mod projects;
+mod project_tickets;
+mod project_tools;
+mod projects_db;
+mod web_search_key;
 mod library_pdf_context;
 pub mod listen;
 pub mod models;
@@ -134,7 +139,9 @@ pub async fn run(mut cfg: NodeConfig) -> anyhow::Result<()> {
         chats::AcpChatCompleter::new(keeper.clone())
             .with_library(library_store.clone())
             .with_pdf(library_pdf.clone())
-            .with_projects(cfg.state_dir.join("projects")),
+            .with_projects(cfg.state_dir.join("projects"))
+            .with_chat_images(cfg.state_dir.join("chats").join("images"))
+            .with_state_dir(cfg.state_dir.clone()),
     );
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let mut background = tokio::task::JoinSet::new();
@@ -228,6 +235,8 @@ pub async fn run(mut cfg: NodeConfig) -> anyhow::Result<()> {
             library_pdf: Some(library_pdf),
             library_dir: Some(cfg.state_dir.join("library")),
             projects_dir: Some(cfg.state_dir.join("projects")),
+            state_dir: Some(cfg.state_dir.clone()),
+            chat_images_dir: Some(cfg.state_dir.join("chats").join("images")),
         },
     );
     let resolver: untrusted::CwdResolver = {
@@ -321,6 +330,8 @@ struct WebConfig {
     library_pdf: Option<library_pdf::PdfService>,
     library_dir: Option<PathBuf>,
     projects_dir: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
+    chat_images_dir: Option<PathBuf>,
     untrusted_origin: Option<String>,
     blocked_ports: ports::PortPolicy,
     research: Option<research::ResearchService>,
@@ -411,6 +422,8 @@ fn trusted_services_router(
                 .map(|(store, dir)| projects::router(store, dir))
                 .unwrap_or_default(),
         )
+        .merge(web.chat_images_dir.map(chat_images::router).unwrap_or_default())
+        .merge(web.state_dir.clone().map(web_search_key::router).unwrap_or_default())
         .merge(web.library.map(library::router).unwrap_or_default())
         .merge(web.library_pdf.map(library_pdf::router).unwrap_or_default())
         .merge(chat)

@@ -14,8 +14,19 @@ pub(super) struct VisibleDraft {
     marker: bool,
     /// Text of the marker being skipped, after the `[[POSTUDIO_` prefix.
     body: String,
+    /// Whether the visible text of the current line began with `|` (a table row); None until known.
+    row_start: Option<bool>,
 }
 impl VisibleDraft {
+    fn track(&mut self, text: &str) {
+        for ch in text.chars() {
+            if ch == '\n' {
+                self.row_start = None;
+            } else if self.row_start.is_none() && !ch.is_whitespace() {
+                self.row_start = Some(ch == '|');
+            }
+        }
+    }
     pub(super) fn push(&mut self, delta: &str) -> String {
         let mut input = std::mem::take(&mut self.carry);
         input.push_str(delta);
@@ -45,12 +56,14 @@ impl VisibleDraft {
                     self.body.push_str(&rest[..end]);
                 }
                 if closed && self.body.starts_with(PAGE_CITE) {
-                    visible.push_str(PENDING_PAGE_LINK);
+                    // In a table row the placeholder stays in the row's cell; elsewhere it is its own line.
+                    visible.push_str(if self.row_start == Some(true) { " [[POSTUDIO_PAGE_LINK_PENDING]]" } else { PENDING_PAGE_LINK });
                 }
                 self.body.clear();
                 self.marker = false;
                 rest = &rest[end..];
             } else if let Some(start) = rest.find(PREFIX) {
+                self.track(&rest[..start]);
                 visible.push_str(&rest[..start]);
                 rest = &rest[start + PREFIX.len()..];
                 self.marker = true;
@@ -60,6 +73,7 @@ impl VisibleDraft {
                     .rev()
                     .find(|&n| rest.ends_with(&PREFIX[..n]))
                     .unwrap_or(0);
+                self.track(&rest[..rest.len() - keep]);
                 visible.push_str(&rest[..rest.len() - keep]);
                 self.carry.push_str(&rest[rest.len() - keep..]);
                 break;
@@ -106,5 +120,12 @@ mod tests {
         assert_eq!(text.matches("[[POSTUDIO_PAGE_LINK_PENDING]]").count(), 1);
         assert!(!text.contains("PAGE_CITE") && !text.contains("BODY_QUOTE"));
         assert!(text.starts_with("a\n\nb\n") && text.ends_with("d"));
+    }
+    #[test]
+    fn a_pending_link_inside_a_table_row_does_not_split_the_row() {
+        let mut draft = VisibleDraft::default();
+        let out = draft.push("| a | b |\n| 촬영 [[POSTUDIO_PAGE_CITE {\"page\":12}]] | 정적 |\n\n문단\n[[POSTUDIO_PAGE_CITE {\"page\":2}]]\n");
+        assert!(out.contains("| 촬영  [[POSTUDIO_PAGE_LINK_PENDING]] | 정적 |"), "{out:?}");
+        assert!(out.contains("문단\n\n[[POSTUDIO_PAGE_LINK_PENDING]]\n"), "{out:?}");
     }
 }

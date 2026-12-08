@@ -40,6 +40,10 @@ const FAILED_COMPLETION_CAPACITY: usize = 128;
 pub struct CompletionPromptMessage {
     pub role: String,
     pub text: String,
+    /// Ids of images stored on this device that this message carries. Never sent as-is: the node
+    /// resolves them to image data for the latest message only.
+    #[serde(skip)]
+    pub image_refs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -106,6 +110,8 @@ pub struct AcpChatCompleter {
     library: Option<crate::library::LibraryStore>,
     pdf: Option<crate::library_pdf::PdfService>,
     projects_dir: Option<std::path::PathBuf>,
+    chat_images_dir: Option<std::path::PathBuf>,
+    state_dir: Option<std::path::PathBuf>,
 }
 
 impl AcpChatCompleter {
@@ -115,11 +121,22 @@ impl AcpChatCompleter {
             library: None,
             pdf: None,
             projects_dir: None,
+            chat_images_dir: None,
+            state_dir: None,
         }
     }
 
     pub fn with_library(mut self, library: crate::library::LibraryStore) -> Self {
         self.library = Some(library);
+        self
+    }
+
+    pub(crate) fn with_state_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.state_dir = Some(dir);
+        self
+    }
+    pub(crate) fn with_chat_images(mut self, dir: std::path::PathBuf) -> Self {
+        self.chat_images_dir = Some(dir);
         self
     }
 
@@ -143,6 +160,8 @@ impl AcpChatCompleter {
         let library = self.library.clone();
         let pdf = self.pdf.clone();
         let projects_dir = self.projects_dir.clone();
+        let chat_images_dir = self.chat_images_dir.clone();
+        let state_dir = self.state_dir.clone();
         Box::pin(async move {
             let latest = request
                 .messages
@@ -167,8 +186,38 @@ impl AcpChatCompleter {
             } else {
                 None
             };
+            // Only the latest message's images go to the model (older ones are noted in the text).
+            let latest_images = request.messages.last().map(|m| m.image_refs.clone()).unwrap_or_default();
+            let earlier_images = request.messages.iter().rev().skip(1).any(|m| !m.image_refs.is_empty());
             let mut params =
                 serde_json::to_value(request).map_err(|_| CompletionError::Definitive)?;
+            if !latest_images.is_empty() {
+                let mut images = Vec::new();
+                let mut missing = 0usize;
+                for id in latest_images.iter().take(4) {
+                    match &chat_images_dir {
+                        Some(dir) => match crate::chat_images::load_for_model(dir, id).await {
+                            Some((mime, data)) => images.push(serde_json::json!({"mime": mime, "data": data})),
+                            None => missing += 1,
+                        },
+                        None => missing += 1,
+                    }
+                }
+                if let Some(last) = params["messages"].as_array_mut().and_then(|m| m.last_mut()) {
+                    if missing > 0 || latest_images.len() > 4 {
+                        let note = format!("\n\n(이미지 {}장은 이 기기에 없거나 한도를 넘어 전달하지 못했어요.)", missing + latest_images.len().saturating_sub(4));
+                        let text = last["text"].as_str().unwrap_or_default().to_owned() + &note;
+                        last["text"] = serde_json::Value::String(text);
+                    }
+                    if !images.is_empty() {
+                        last["images"] = serde_json::Value::Array(images);
+                    }
+                }
+            }
+            if earlier_images && let Some(last) = params["messages"].as_array_mut().and_then(|m| m.last_mut()) {
+                let text = last["text"].as_str().unwrap_or_default().to_owned() + "\n\n(앞선 메시지에도 이미지가 있었지만 이번 질문에는 첨부하지 않았어요.)";
+                last["text"] = serde_json::Value::String(text);
+            }
             let request_id = new_id().ok_or(CompletionError::Definitive)?;
             params["requestId"] = serde_json::Value::String(request_id.clone());
             // Only for owner-validated local completions, like the library bridge itself.
@@ -177,16 +226,28 @@ impl AcpChatCompleter {
             {
                 params["projectContext"] = serde_json::Value::String(prompt);
             }
+            // The owner's web-search key stays on this host: only owner-validated local completions get it.
+            if let (Some(dir), true) = (&state_dir, local_context.is_some())
+                && let Some(key) = crate::web_search_key::load(dir).await
+            {
+                params["braveKey"] = serde_json::Value::String(key);
+            }
             if let Some(pages) = pages {
                 params["pdfContext"] =
                     serde_json::to_value(pages).map_err(|_| CompletionError::Definitive)?;
             }
             // Scope the capability to this owner-validated local completion, not to account_id
             // alone. Its guard remains alive across provider failure and closes on return.
-            let bridge = crate::library::chat_adapter::bridge::LocalBridge::for_local_completion(
+            let bridge = crate::library::chat_adapter::bridge::LocalBridge::for_local_completion_with_reader(
                 library,
                 local_context,
                 request_id.clone(),
+                projects_dir.clone().map(|dir| crate::library::chat_adapter::bridge::ExtraReader {
+                    handles: crate::project_tools::handles,
+                    run: std::sync::Arc::new(move |chat_id, name, arguments| {
+                        crate::project_tools::execute(Some(&dir), chat_id, name, arguments)
+                    }),
+                }),
             )
             .await
             .map_err(|_| CompletionError::Definitive)?;
@@ -1323,17 +1384,25 @@ fn ancestry_to_target(
         if path.len() >= 128 || input_bytes > MAX_TEXT_BYTES {
             return None;
         }
+        // Images ride as small placeholder files (so the synced chat format is unchanged); they are
+        // sent to the model as images, not as text.
+        let image_refs: Vec<String> = message
+            .text_files
+            .iter()
+            .filter_map(|file| crate::chat_images::placeholder_id(&file.name).map(str::to_owned))
+            .collect();
         path.push(CompletionPromptMessage {
             role: message.role.clone(),
-            // ponytail: Text files use the existing text contract; images need native content blocks.
             text: message
                 .text_files
                 .iter()
+                .filter(|file| crate::chat_images::placeholder_id(&file.name).is_none())
                 .fold(message.text.clone(), |mut text, file| {
                     use std::fmt::Write as _;
                     let _ = write!(text, "\n\nAttached file: {}\n{}", file.name, file.text);
                     text
                 }),
+            image_refs,
         });
         next = message.parent_id.as_deref();
     }

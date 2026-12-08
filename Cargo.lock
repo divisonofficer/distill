@@ -3886,6 +3886,7 @@ dependencies = [
  "libc",
  "reqwest 0.12.24",
  "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

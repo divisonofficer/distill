@@ -1,7 +1,7 @@
 use super::{ExtResult, parse_params, to_raw_response};
 use crate::agent::MvpAgent;
 use agent_client_protocol as acp;
-use distill_sampling_types::{ConversationItem, ConversationRequest};
+use distill_sampling_types::{ContentPart, ConversationItem, ConversationRequest};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -28,12 +28,27 @@ struct ChatCompleteRequest {
     /// The owner's projects and the proposal protocol, built by the node for owner-validated local completions.
     #[serde(default)]
     project_context: Option<String>,
+    /// The owner's Brave Search key from the node, for owner-validated local completions only.
+    #[serde(default)]
+    brave_key: Option<String>,
 }
+
+/// An image for the latest user message: base64 data the node read from its own store.
+#[derive(Deserialize)]
+struct ImageIn {
+    mime: String,
+    data: String,
+}
+
+const MAX_IMAGES: usize = 4;
+const MAX_IMAGE_BASE64: usize = 12 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct ChatMessage {
     role: ChatRole,
     text: String,
+    #[serde(default)]
+    images: Vec<ImageIn>,
 }
 
 #[derive(Deserialize)]
@@ -140,6 +155,29 @@ fn validate(request: &ChatCompleteRequest) -> Result<(), acp::Error> {
     }) {
         return Err(acp::Error::invalid_params().data("requestId is invalid"));
     }
+    let last = request.messages.len().saturating_sub(1);
+    let mut image_bytes = 0usize;
+    for (index, message) in request.messages.iter().enumerate() {
+        if message.images.is_empty() {
+            continue;
+        }
+        if index != last || !matches!(message.role, ChatRole::User) || message.images.len() > MAX_IMAGES {
+            return Err(acp::Error::invalid_params().data("images are only accepted on the latest user message"));
+        }
+        for image in &message.images {
+            image_bytes = image_bytes.saturating_add(image.data.len());
+            if !matches!(image.mime.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+                || image.data.is_empty()
+                || image.data.len() > MAX_IMAGE_BASE64
+                || !image.data.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            {
+                return Err(acp::Error::invalid_params().data("invalid image"));
+            }
+        }
+        if image_bytes > 3 * MAX_IMAGE_BASE64 {
+            return Err(acp::Error::invalid_params().data("images are too large"));
+        }
+    }
     if request.messages.is_empty() || request.messages.len() > MAX_MESSAGES {
         return Err(acp::Error::invalid_params().data("messages must contain 1 to 128 items"));
     }
@@ -168,7 +206,7 @@ fn validate(request: &ChatCompleteRequest) -> Result<(), acp::Error> {
 }
 
 pub(crate) async fn handle(agent: &MvpAgent, args: &acp::ExtRequest, scoped: bool) -> ExtResult {
-    let request: ChatCompleteRequest = parse_params(args)
+    let mut request: ChatCompleteRequest = parse_params(args)
         .map_err(|_| acp::Error::invalid_params().data("invalid chat completion params"))?;
     validate(&request)?;
     if request.library_bridge.is_some() && !scoped {
@@ -186,6 +224,14 @@ pub(crate) async fn handle(agent: &MvpAgent, args: &acp::ExtRequest, scoped: boo
         !scoped || request.library_bridge.is_none() || !super::chat_completion_loop::chat_project_actions::context_valid(context)
     }) {
         return Err(acp::Error::invalid_params().data("invalid project context"));
+    }
+    if request.brave_key.as_deref().is_some_and(|key| {
+        !scoped || request.library_bridge.is_none() || !(16..=128).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }) {
+        return Err(acp::Error::invalid_params().data("invalid search key"));
+    }
+    if !scoped && request.messages.iter().any(|message| !message.images.is_empty()) {
+        return Err(acp::Error::invalid_params().data("images require local account execution"));
     }
     let mut progress = request
         .request_id
@@ -250,6 +296,13 @@ pub(crate) async fn handle(agent: &MvpAgent, args: &acp::ExtRequest, scoped: boo
                 .messages
                 .into_iter()
                 .map(|message| match message.role {
+                    ChatRole::User if !message.images.is_empty() => {
+                        let mut parts = vec![ContentPart::Text { text: std::sync::Arc::<str>::from(message.text) }];
+                        parts.extend(message.images.into_iter().map(|image| ContentPart::Image {
+                            url: std::sync::Arc::<str>::from(format!("data:{};base64,{}", image.mime, image.data)),
+                        }));
+                        ConversationItem::user_with_parts(parts)
+                    }
                     ChatRole::User => ConversationItem::user(message.text),
                     ChatRole::Assistant => ConversationItem::assistant(message.text),
                 }),
@@ -267,7 +320,7 @@ pub(crate) async fn handle(agent: &MvpAgent, args: &acp::ExtRequest, scoped: boo
     let text = super::chat_completion_loop::run(
         client,
         sampling_request,
-        scoped.then(super::chat_tools::ChatTools::load),
+        scoped.then(|| super::chat_tools::ChatTools::load_with(request.brave_key.take())),
         progress
             .as_mut()
             .map(|p| p as &mut dyn super::chat_completion_loop::Progress),
@@ -295,6 +348,7 @@ mod tests {
             library_bridge: None,
             pdf_context: None,
             project_context: None,
+            brave_key: None,
         }
     }
 
@@ -302,6 +356,7 @@ mod tests {
         ChatMessage {
             role: ChatRole::User,
             text: text.into(),
+            images: Vec::new(),
         }
     }
 
@@ -309,7 +364,25 @@ mod tests {
         ChatMessage {
             role: ChatRole::Assistant,
             text: text.into(),
+            images: Vec::new(),
         }
+    }
+
+    #[test]
+    fn images_are_accepted_only_on_the_latest_user_message_and_are_bounded() {
+        let image = |mime: &str, data: &str| ImageIn { mime: mime.into(), data: data.into() };
+        let with = |mut message: ChatMessage, images: Vec<ImageIn>| { message.images = images; message };
+        let ok = request(vec![with(user("what is this?"), vec![image("image/png", "iVBORw0KGgo=")])]);
+        assert!(validate(&ok).is_ok());
+        let earlier = request(vec![with(user("first"), vec![image("image/png", "AAAA")]), assistant("a"), user("second")]);
+        assert!(validate(&earlier).is_err(), "history images are not accepted");
+        for bad in [image("image/svg+xml", "AAAA"), image("image/png", ""), image("image/png", "not base64!"), image("text/html", "AAAA")] {
+            assert!(validate(&request(vec![with(user("q"), vec![bad])])).is_err());
+        }
+        let five = (0..5).map(|_| image("image/png", "AAAA")).collect();
+        assert!(validate(&request(vec![with(user("q"), five)])).is_err());
+        let huge = request(vec![with(user("q"), vec![image("image/png", &"A".repeat(MAX_IMAGE_BASE64 + 1))])]);
+        assert!(validate(&huge).is_err());
     }
 
     #[test]

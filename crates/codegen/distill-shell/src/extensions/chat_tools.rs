@@ -57,12 +57,15 @@ pub(super) struct Output {
 }
 
 impl ChatTools {
-    pub(super) fn load() -> Self {
+    /// A key saved in the Postudio settings wins over the environment variable.
+    pub(super) fn load_with(saved_brave: Option<String>) -> Self {
         Self::configured(
             std::env::var_os("POSTUDIO_OPENRESEARCH_BIN").filter(|path| !path.is_empty()),
-            std::env::var("POSTUDIO_BRAVE_SEARCH_API_KEY")
-                .ok()
-                .filter(|key| !key.trim().is_empty()),
+            saved_brave.or_else(|| {
+                std::env::var("POSTUDIO_BRAVE_SEARCH_API_KEY")
+                    .ok()
+                    .filter(|key| !key.trim().is_empty())
+            }),
         )
     }
 
@@ -80,6 +83,10 @@ impl ChatTools {
                 "properties":{"title":{"type":"string"},"values":{"type":"array","minItems":1,"maxItems":12,
                     "items":{"type":"object","additionalProperties":false,"required":["label","value"],"properties":{"label":{"type":"string"},"value":{"type":"number","minimum":0}}}}}
             }),
+        ), spec(
+            "open_page",
+            "Open one public web page and report whether it really exists: HTTP status, final URL after redirects, title and readable text (6000 characters per call; continue with nextOffset). Use it to verify any URL before recommending it, to read a project page or documentation found by web_search, and to check a link the user asks about. A non-2xx status means the link does not work; never present such a URL as available. Only public http(s) pages on default ports are allowed. It cannot read PDFs; use get_paper for arXiv papers.",
+            json!({"type":"object","additionalProperties":false,"required":["url"],"properties":{"url":{"type":"string","maxLength":2048},"offset":{"type":"integer","minimum":0,"maximum":2000000}}}),
         )];
         let search = json!({"type":"object","additionalProperties":false,"required":["query"],"properties":{"query":{"type":"string","maxLength":512}}});
         if self.orx.is_some() {
@@ -112,6 +119,15 @@ impl ChatTools {
             return match serde_json::from_str(args).ok().and_then(render_chart) {
                 Some(chart) => Output { text: json!({"rendered":true,"instruction":"The chart will be appended to your final answer; explain it without reproducing it."}).to_string(), chart: Some(chart) },
                 None => error("Invalid chart data"),
+            };
+        }
+        if name == "open_page" {
+            return match super::chat_web_page::parse(args) {
+                Some(args) => Output {
+                    text: super::chat_web_page::open(args).await.to_string(),
+                    chart: None,
+                },
+                None => error("Invalid page arguments"),
             };
         }
         if name == "get_paper_figures" {
@@ -835,7 +851,7 @@ mod tests {
             orx: None,
             brave: None,
         };
-        assert_eq!(tools.specs().len(), 1);
+        assert_eq!(tools.specs().len(), 2, "bar_chart and open_page need no configuration");
         let result = tools
             .execute(
                 "bar_chart",
