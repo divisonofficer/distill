@@ -78,6 +78,12 @@ impl PeerSync {
         if !status.policy.sharing_enabled {
             return;
         }
+        let local = store.clone();
+        let notes_enabled = tokio::task::spawn_blocking(move || local.reader_note_sharing())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false);
         let snapshot = self.snapshot();
         let mut changes = self.inner.changes.subscribe();
         if !Arc::ptr_eq(&snapshot, &self.snapshot()) {
@@ -99,6 +105,26 @@ impl PeerSync {
             if page.origin != peer.node_id || page.after != after {
                 continue;
             }
+            let notes = if notes_enabled {
+                let local = store.clone();
+                let id = peer.node_id.clone();
+                let Ok(Ok(after)) =
+                    tokio::task::spawn_blocking(move || local.reader_notes_cursor(&id)).await
+                else {
+                    continue;
+                };
+                let result = tokio::select! {
+                    biased;
+                    _ = changes.changed() => return,
+                    result = self.pull_library_payload::<Vec<crate::library::notes::Memo>>(peer, &status.policy.library_id, epoch, after, true) => result,
+                };
+                result
+                    .ok()
+                    .filter(|rows| !rows.is_empty())
+                    .map(|rows| (after, rows))
+            } else {
+                None
+            };
             let local = store.clone();
             let peers = self.clone();
             let snapshot = snapshot.clone();
@@ -115,6 +141,10 @@ impl PeerSync {
                     return Err(library::Error::Unauthorized);
                 }
                 let origins = BTreeSet::from([peer_id.clone()]);
+                if let Some((after, rows)) = notes {
+                    let _ =
+                        local.ingest_reader_notes(&policy.library_id, &peer_id, epoch, after, rows);
+                }
                 library::ingest(
                     &local,
                     &library::Authorization {
@@ -140,6 +170,18 @@ impl PeerSync {
         epoch: u64,
         after: u64,
     ) -> Result<library::Page> {
+        self.pull_library_payload(peer, library_id, epoch, after, false)
+            .await
+    }
+
+    async fn pull_library_payload<T: serde::de::DeserializeOwned>(
+        &self,
+        peer: &Peer,
+        library_id: &str,
+        epoch: u64,
+        after: u64,
+        notes: bool,
+    ) -> Result<T> {
         let mut url = peer.outgoing_url.clone();
         url.set_path(PATH);
         let response = self
@@ -149,6 +191,14 @@ impl PeerSync {
             .bearer_auth(&peer.outgoing_token)
             .header("x-postudio-library", library_id)
             .header("x-postudio-library-epoch", epoch.to_string())
+            .header(
+                "x-postudio-library-content",
+                if notes {
+                    "reader_notes_v1"
+                } else {
+                    "captures_v1"
+                },
+            )
             .timeout(PEER_TIMEOUT)
             .json(&serde_json::json!({"after":after,"limit":library::MAX_EVENTS}))
             .send()
@@ -250,6 +300,20 @@ async fn serve(State(service): State<Service>, headers: HeaderMap, body: Bytes) 
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse().ok())
             .ok_or(library::Error::Unauthorized)?;
+        if headers
+            .get("x-postudio-library-content")
+            .is_some_and(|v| v == "reader_notes_v1")
+        {
+            let after = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v["after"].as_u64())
+                .ok_or(library::Error::Invalid)?;
+            let notes =
+                service
+                    .store
+                    .reader_notes_after(library_id, &peer.node_id, epoch, after)?;
+            return Ok(Json(notes).into_response());
+        }
         library::peer_export::pull_local_page(
             &service.store,
             &library::peer_export::VerifiedPeer {
@@ -262,10 +326,11 @@ async fn serve(State(service): State<Service>, headers: HeaderMap, body: Bytes) 
             },
             &body,
         )
+        .map(|page| Json(page).into_response())
     })
     .await;
     match result {
-        Ok(Ok(page)) => Json(page).into_response(),
+        Ok(Ok(response)) => response,
         Ok(Err(library::Error::Unauthorized)) => StatusCode::UNAUTHORIZED.into_response(),
         Ok(Err(library::Error::Invalid | library::Error::Gap)) => {
             StatusCode::BAD_REQUEST.into_response()

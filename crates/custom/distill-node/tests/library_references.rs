@@ -1,9 +1,4 @@
-#[path = "../src/library/mod.rs"]
-mod library;
-use library::*;
-#[path = "../src/library/references/mod.rs"]
-mod references;
-use references::*;
+use distill_node::library::{references::*, *};
 
 fn reference() -> ReferenceOccurrence {
     ReferenceOccurrence {

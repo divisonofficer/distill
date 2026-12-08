@@ -104,6 +104,7 @@ pub trait ChatCompleter: Send + Sync {
 pub struct AcpChatCompleter {
     keeper: Keeper,
     library: Option<crate::library::LibraryStore>,
+    pdf: Option<crate::library_pdf::PdfService>,
 }
 
 impl AcpChatCompleter {
@@ -111,11 +112,17 @@ impl AcpChatCompleter {
         Self {
             keeper,
             library: None,
+            pdf: None,
         }
     }
 
     pub fn with_library(mut self, library: crate::library::LibraryStore) -> Self {
         self.library = Some(library);
+        self
+    }
+
+    pub(crate) fn with_pdf(mut self, pdf: crate::library_pdf::PdfService) -> Self {
+        self.pdf = Some(pdf);
         self
     }
 
@@ -127,11 +134,39 @@ impl AcpChatCompleter {
     ) -> Pin<Box<dyn Future<Output = Result<CompletionResult, CompletionError>> + Send>> {
         let keeper = self.keeper.clone();
         let library = self.library.clone();
+        let pdf = self.pdf.clone();
         Box::pin(async move {
+            let latest = request
+                .messages
+                .last()
+                .map(|m| m.text.as_str())
+                .unwrap_or_default();
+            let pages = if let (Some(service), Some(id), true) = (
+                &pdf,
+                crate::library_pdf_context::paper_id(latest),
+                local_context.is_some(),
+            ) {
+                let _ = progress.send("**PDF 페이지 준비 중…**".into());
+                crate::library_pdf_context::build(
+                    service,
+                    id,
+                    latest
+                        .split("\n\nAttached file: ")
+                        .next()
+                        .unwrap_or_default(),
+                )
+                .await
+            } else {
+                None
+            };
             let mut params =
                 serde_json::to_value(request).map_err(|_| CompletionError::Definitive)?;
             let request_id = new_id().ok_or(CompletionError::Definitive)?;
             params["requestId"] = serde_json::Value::String(request_id.clone());
+            if let Some(pages) = pages {
+                params["pdfContext"] =
+                    serde_json::to_value(pages).map_err(|_| CompletionError::Definitive)?;
+            }
             // Scope the capability to this owner-validated local completion, not to account_id
             // alone. Its guard remains alive across provider failure and closes on return.
             let bridge = crate::library::chat_adapter::bridge::LocalBridge::for_local_completion(

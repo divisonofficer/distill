@@ -2,13 +2,14 @@
  import { onMount } from 'svelte';
  import { page } from '$app/state';
  import LibraryBrowser from '$lib/components/library/LibraryBrowser.svelte';
+ import LibrarySharing from '$lib/components/library/LibrarySharing.svelte';
  import { libraryClient, paperForViewer, safeSourceUrl, type PaperSummary } from '$lib/library/client';
  import PaperReader from '$lib/components/library/reader/PaperReader.svelte';
  import ReferenceLookup from '$lib/components/library/references/ReferenceLookup.svelte';
  import type { PaperSelectionAnchor, ReaderLocation } from '$lib/components/library/reader/reader-state';
  import { pushReader, backReader, navigationSnapshot, readNavigation, type ReaderFrame } from '$lib/library/reference-navigation';
  import { fixtureLibraryClient } from '$lib/library/fixture';
- import { chatReader, showChatPaper, trackChatPaper } from '$lib/library/chat-reader';
+ import { closeChatPaper, showChatPaper, trackChatPaper } from '$lib/library/chat-reader';
  let frames = $state.raw<ReaderFrame[]>([]);
  const openedPaper = $derived(frames.at(-1)?.paper ?? null);
  const currentLocation = $derived(frames.at(-1)?.location ?? null);
@@ -26,7 +27,7 @@
  function openPdf(paper: PaperSummary) { navigationRevision++; frames = pushReader(frames, paper); pinFrame(frames.at(-1)); mobilePanel = 'paper'; openError = ''; }
  function closePdf() {
   const id = openedPaper?.arxivId;
-  chatReader.update(state => id && state.paper?.arxivId === id ? {paper:null, location:null, panel:'chat', excludedChat:null, selection:null} : state);
+  if (id) closeChatPaper(id);
   navigationRevision++; frames = []; selection = null; mobilePanel = 'library';
  }
  function goBack() { navigationRevision++; frames = backReader(frames); pinFrame(frames.at(-1)); mobilePanel = frames.length ? 'paper' : 'library'; }
@@ -100,7 +101,7 @@
    {:else if openedPaper}
     <p class="border-b p-3 text-sm">PDF에서 실제 참고문헌 행을 선택한 뒤 ‘참고문헌 행으로 검토’를 누르세요. 본문의 인용 번호만으로 문헌을 추측하지 않아요.</p>
    {/if}
-   {#key client}<LibraryBrowser {client} {fixture} initialPaperId={page.url.searchParams.get('paper')} onopenpdf={fixture ? undefined : openPdf} />{/key}
+   {#key client}<LibraryBrowser {client} {fixture} initialPaperId={page.url.searchParams.get('paper')} onopenpdf={fixture ? undefined : openPdf}>{#snippet sharing()}<LibrarySharing />{/snippet}</LibraryBrowser>{/key}
   </div>
   {#if openedPaper}
    <div class={['min-h-0 min-w-0 w-full border-l border-neutral-200 lg:w-[55%] dark:border-neutral-800', mobilePanel !== 'paper' && 'hidden lg:block']}>

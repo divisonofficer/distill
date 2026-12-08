@@ -47,6 +47,18 @@ impl PdfService {
         })
     }
 
+    pub(crate) async fn cached_for_chat(&self, id: &str) -> Option<Bytes> {
+        if !valid_arxiv_id(id) {
+            return None;
+        }
+        self.cache
+            .lock()
+            .await
+            .iter()
+            .find(|entry| entry.id == id && entry.at.elapsed() < CACHE_TTL)
+            .map(|entry| entry.bytes.clone())
+    }
+
     async fn pdf(&self, id: &str) -> Result<Bytes, PdfError> {
         let _download = tokio::time::timeout(Duration::from_secs(50), self.download.lock())
             .await

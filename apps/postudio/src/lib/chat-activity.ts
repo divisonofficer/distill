@@ -1,7 +1,18 @@
 export type ChatSource = { title: string; url: string; date?: string; citation?: string };
 export type SearchActivity = { label: string; status: string; hits: ChatSource[] };
-const heading = /^\*\*(alphaXiv 논문 검색|Brave 웹 검색|막대 차트|논문 본문 읽기|논문 원문 그림)(?:: (결과 \d+건|검색을 완료하지 못함|본문 발췌 확인|본문을 가져오지 못함|그림 \d+ 표시|그림 \d+개 확인|답변당 3개까지 표시|그림을 가져오지 못함)| (실행 중…))\*\*$/;
+const heading = /^\*\*(alphaXiv 논문 검색|Brave 웹 검색|막대 차트|PDF 페이지 준비|논문 본문 읽기|논문 원문 그림)(?:: (결과 \d+건|검색을 완료하지 못함|본문 발췌 확인|본문을 가져오지 못함|그림 \d+ 표시|그림 \d+개 확인|답변당 3개까지 표시|그림을 가져오지 못함)| (실행 중…))\*\*$/;
 const hit = /^- \[([^\]\n]{1,160})\]\(<([^<>\s]{1,2048})>\)(?: · ([^\r\n]{1,150}))?$/;
+
+export function splitLiveChatProgress(text: string) {
+ const separator = '\n\n[[POSTUDIO_LIVE_DRAFT]]\n\n';
+ const boundary = text.indexOf(separator);
+ if (text === '**PDF 페이지 준비 중…**') return { phase:'pdf' as const, draft:'', activity:splitChatActivity('',true) };
+ if (boundary >= 0 && text.slice(0,boundary).endsWith('**응답 정리 중…**')) {
+  return { phase:'writing' as const, draft:text.slice(boundary+separator.length), activity:splitChatActivity(text.slice(0,boundary),true) };
+ }
+ const activity = splitChatActivity(text,true);
+ return { phase:'chat' as const, draft:activity.calls.length ? '' : text, activity };
+}
 
 // Strict adapter for the current server's receipt format. Ordinary Markdown stays untouched.
 export function splitChatActivity(value: string, live = false) {

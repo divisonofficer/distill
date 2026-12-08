@@ -1,10 +1,11 @@
 import { selectionRects, type SelectionRect } from './reader-state';
 
-const token = (s: string) => s.normalize('NFKC').replace(/[\s\u00ad\u200b]/gu, '');
+export const normalizePdfQuote = (s: string) => s.normalize('NFKC').replace(/[\s\u00ad\u200b]/gu, '');
 
 /** No fuzzy guesses: only highlight one exact normalized occurrence in the page. */
-export function quoteRects(layer: HTMLElement, sheet: HTMLElement, quote: string): SelectionRect[] {
- const needle = token(quote);
+export function quoteRects(layer: HTMLElement, sheet: HTMLElement, quote: string, ignorePunctuation = false): SelectionRect[] {
+ const normalize = ignorePunctuation ? (s:string) => s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'') : normalizePdfQuote;
+ const needle = normalize(quote);
  if (needle.length < 4 || needle.length > 12000) return [];
  const walker = layer.ownerDocument.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
  const text: string[] = [];
@@ -13,7 +14,7 @@ export function quoteRects(layer: HTMLElement, sheet: HTMLElement, quote: string
   let start = 0;
   for (const char of node.textContent ?? '') {
    const end = start + char.length;
-   for (const unit of token(char).split('')) {
+   for (const unit of normalize(char).split('')) {
     text.push(unit); offsets.push({node,start,end});
     if (text.length > 160_000) return [];
    }

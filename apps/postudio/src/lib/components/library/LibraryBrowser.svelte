@@ -1,7 +1,7 @@
 <script lang="ts">
- import { onMount } from 'svelte';
+ import { onMount, type Snippet } from 'svelte';
  import { activityUrl, archiveRequest, errorMessage, pdfUrl, safeSourceUrl, type LibraryClient, type PaperSummary, type PaperDetail, type ArchiveRequest, type ArchiveResponse } from '$lib/library/client';
- let { client, fixture = false, initialPaperId = null, onopenpdf }: { client: LibraryClient; fixture?: boolean; initialPaperId?: string | null; onopenpdf?: (paper: PaperSummary) => void } = $props();
+ let { client, fixture = false, initialPaperId = null, onopenpdf, sharing }: { client: LibraryClient; fixture?: boolean; initialPaperId?: string | null; onopenpdf?: (paper: PaperSummary) => void; sharing?: Snippet } = $props();
  let papers = $state.raw<PaperSummary[]>([]);
  let nextCursor = $state<string | null>(null);
  let query = $state('');
@@ -74,7 +74,7 @@
 <div class="library">
  <header>
   <p class="eyebrow">Postudio · 서재</p><h1>논문 서재</h1>
-  <p class="notice">{fixture ? '예시 데이터 · 메모리에서만 동작하며 새로고침하면 초기화됩니다.' : '이 기기의 로컬 서재 · 다른 기기와 동기화되지 않습니다.'}</p>
+  {#if fixture}<p class="notice">예시 데이터 · 메모리에서만 동작하며 새로고침하면 초기화됩니다.</p>{:else if sharing}{@render sharing()}{:else}<p class="notice">이 기기의 로컬 서재</p>{/if}
   <p class="muted">채팅에서 찾은 논문을 모아 보고, 제목·저자·식별자로 검색할 수 있어요.</p>
  </header>
  <div class="library-grid">

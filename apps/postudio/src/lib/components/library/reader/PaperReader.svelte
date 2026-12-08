@@ -1,13 +1,17 @@
 <script lang="ts">
  import { tick, untrack } from 'svelte';
  import ReferenceLookup from '../references/ReferenceLookup.svelte';
- import { quoteRects } from './pdf-evidence';
+ import ReferencePeek from '../references/ReferencePeek.svelte';
+ import { normalizePdfQuote, quoteRects } from './pdf-evidence';
  import type { PaperEvidence } from '$lib/library/chat-paper-context';
- import { isCitationDestination, referenceAt, referenceDoi } from './pdf-references';
+ import { loadNotes, memoSharing, saveMemo, type Memo, type NoteView } from './reader-notes';
+ import SheetAnnotations from './SheetAnnotations.svelte';
+ import { COLOR_VALUES, HIGHLIGHT_COLORS, PEN_COLORS, hitAnnotation, highlightRects, kindOf, transition, type Tool } from './annotations';
+ import { bibliographyLabel, citationLabels, isCitationDestination, isInternalDestination, referenceAt, referenceDoi } from './pdf-references';
  import type { PDFDocumentProxy, PDFDocumentLoadingTask, RenderTask, TextLayer } from 'pdfjs-dist';
  import { boundedPosition, pdfPath, positionKey, selectionRects, validArxivId, type PaperSelectionAnchor, type ReaderLocation } from './reader-state';
 
- let { arxivId, title, onclose, onselect, selectionMode = 'manual', selectionLabel = '참고문헌 행으로 검토', initialLocation, onposition, onopenreference, resizing = false, evidence, onclearEvidence }: {
+ let { arxivId, title, onclose, onselect, selectionMode = 'manual', selectionLabel = '참고문헌 행으로 검토', initialLocation, onposition, onopenreference, onopenarxiv, oncontinuechat, resizing = false, enabled = true, evidence, onclearEvidence, onEvidenceReturn, onEvidenceVersionMismatch }: {
   arxivId: string; title: string; onclose?: () => void;
   initialLocation?: ReaderLocation | null;
   onposition?: (location: ReaderLocation) => void;
@@ -16,10 +20,17 @@
   selectionLabel?: string;
   selectionMode?: 'manual' | 'draft';
   onopenreference?: (paperId: string) => void;
+  onopenarxiv?: (paper: {arxivId: string; title: string}) => void;
+  oncontinuechat?: (draft: import('../references/reference-draft.js').ReferenceSearchDraft) => void;
   resizing?: boolean;
-  evidence?: PaperEvidence | null;
+  enabled?: boolean;
+  onEvidenceVersionMismatch?: (arxivId:string,sha256:string) => void;
+  evidence?: (PaperEvidence & { kind?: 'evidence' | 'selection' | 'body' | 'page'; number?: number; sha256?:string }) | null;
   onclearEvidence?: () => void;
+  onEvidenceReturn?: () => void;
  } = $props();
+ // Tabs replace their position records on scroll; only a different ID may reload the PDF.
+ const documentId = $derived(arxivId);
  let pdf = $state.raw<PDFDocumentProxy | null>(null);
  let page = $state(1), zoom = $state(1), retry = $state(0);
  let layout = $state<'one' | 'two'>('one'), fit = $state(true);
@@ -36,25 +47,204 @@
  let selection = $state.raw<PaperSelectionAnchor | null>(null);
  let citation = $state.raw<{ target?: number; offset?: number; anchor?: PaperSelectionAnchor; doi?: string; pending: boolean } | null>(null);
  let reviewCitation = $state(false);
+ let readerRoot: HTMLElement;
+ let tool = $state<Tool>('select'), notesOpen = $state(false), noteBusy = $state(false), noteError = $state('');
+ const noteMode = $derived(tool === 'note');
+ let highlightColor = $state<string>('yellow'), penColor = $state<string>('black'), penWidth = $state(2);
+ /** One stack for every annotation change; cleared when another document opens. */
+ let history = $state.raw<{before: Memo | null; after: Memo | null}[]>([]), future = $state.raw<{before: Memo | null; after: Memo | null}[]>([]);
+ let toast = $state(''), toastTimer: ReturnType<typeof setTimeout> | undefined;
+ let highlightMenu = $state.raw<{view: NoteView; left: number; top: number} | null>(null);
+ let writeQueue: Promise<unknown> = Promise.resolve();
+ const toolHints: Record<Tool, string> = { select: '', highlight: '형광펜 · 드래그하면 바로 칠해져요', pen: '펜 · 쪽 위에 그려요 · 휠로 스크롤', erase: '지우개 · 획이나 형광펜을 눌러 지워요', note: '메모 · 쪽을 누르면 포스트잇을 붙여요' };
+ let notes = $state.raw<NoteView[]>([]), editingNote = $state<NoteView | null>(null), noteText = $state('');
+ let sharingNotes = $state<boolean | null>(null), confirmSharing = $state(false);
+ let refreshNotes: () => Promise<void> = async () => {};
+ const versionNotes = $derived(notes.filter(({memo}) => memo.fingerprint === pdf?.fingerprints[0]).sort((a,b) => a.memo.page-b.memo.page));
+ $effect(() => {
+  const id = documentId, abort = new AbortController();
+  notes = []; editingNote = null; tool = 'select'; history = []; future = []; lastSaved = new Map(); highlightMenu = null; noteError = ''; sharingNotes = null; confirmSharing = false; notesOpen = false;
+  let request = 0;
+  refreshNotes = async () => {
+   const sequence = ++request;
+   try { const result = await loadNotes(id,abort.signal); if (!abort.signal.aborted && sequence === request) notes = result; }
+   catch { if (!abort.signal.aborted && sequence === request && !notes.length) noteError = '메모를 불러오지 못했어요.'; }
+  };
+  void refreshNotes();
+  const timer = setInterval(() => { if (enabled && window.document.visibilityState === 'visible') void refreshNotes(); }, 12000);
+  return () => { abort.abort(); clearInterval(timer); };
+ });
+ // Deleted records are not listed, but undo needs their latest revision to revive them.
+ let lastSaved = new Map<string, Memo>();
+ const serverMemo = (id: string) => notes.find(view => view.editable && view.memo.id === id)?.memo ?? lastSaved.get(id) ?? null;
+ function showToast(text: string) { toast = text; clearTimeout(toastTimer); toastTimer = setTimeout(() => toast = '', 4000); }
+ /** Serialized so rapid strokes/undo never race on the same record's revision. */
+ function persist(before: Memo | null, after: Memo | null, record = true) {
+  const run = writeQueue.then(async () => {
+   const id = (after ?? before)?.id;
+   const saved = id ? transition(serverMemo(id), after) : null;
+   if (!saved) return;
+   try {
+    lastSaved.set(saved.id, await saveMemo(saved));
+    if (record) { history = [...history.slice(-99), {before, after}]; future = []; }
+    await refreshNotes();
+   } catch (error) {
+    noteError = (error as Error).message === 'conflict' ? '다른 창에서 필기가 바뀌었어요. 다시 시도해 주세요.' : '필기를 저장하지 못했어요.';
+    await refreshNotes();
+    throw error;
+   }
+  });
+  writeQueue = run.catch(() => {});
+  return run;
+ }
+ async function undo() {
+  const op = history.at(-1);
+  if (!op) return;
+  history = history.slice(0, -1);
+  try { await persist(op.after, op.before, false); future = [...future, op]; } catch { history = [...history, op]; }
+ }
+ async function redo() {
+  const op = future.at(-1);
+  if (!op) return;
+  future = future.slice(0, -1);
+  try { await persist(op.before, op.after, false); history = [...history, op]; } catch { future = [...future, op]; }
+ }
+ function newAnnotation(page: number, fields: Partial<Memo>): Memo | null {
+  const fingerprint = pdf?.fingerprints[0];
+  if (!fingerprint) return null;
+  return { id: crypto.randomUUID(), arxivId, fingerprint, page, x: 0, y: 0, text: '', deleted: false, revision: 0, ...fields };
+ }
+ function commitInk(page: number, points: [number, number, number][]) {
+  const memo = newAnnotation(page, { kind: 'ink', color: penColor, width: penWidth, points, x: points[0][0], y: points[0][1] });
+  if (memo) void persist(null, memo).catch(() => {});
+ }
+ let erasedInGesture = new Set<string>();
+ function eraseAt(page: number, x: number, y: number) {
+  const hit = hitAnnotation(versionNotes.filter(view => view.editable), page, x, y);
+  if (!hit || erasedInGesture.has(hit.memo.id)) return;
+  erasedInGesture.add(hit.memo.id);
+  setTimeout(() => erasedInGesture.delete(hit.memo.id), 1500);
+  void persist(hit.memo, null).then(() => showToast(kindOf(hit.memo) === 'ink' ? '필기를 지웠어요' : '형광펜을 지웠어요')).catch(() => {});
+ }
+ function highlightSelection() {
+  const anchor = selectedAnchor();
+  if (!anchor) return false;
+  const rects = highlightRects(anchor.rects);
+  const memo = rects.length ? newAnnotation(anchor.page, { kind: 'highlight', color: highlightColor, rects, text: anchor.text.slice(0, 4000), x: rects[0][0], y: rects[0][1] }) : null;
+  window.getSelection()?.removeAllRanges();
+  if (memo) void persist(null, memo).catch(() => {});
+  return true;
+ }
+ function sheetClick(event: MouseEvent, page: number) {
+  if (tool !== 'select' && tool !== 'highlight') return;
+  if (!window.getSelection()?.isCollapsed || !(event.target instanceof Element) || event.target.closest('button,a')) return;
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const x = (event.clientX - box.left) / box.width * 10000, y = (event.clientY - box.top) / box.height * 10000;
+  const hit = hitAnnotation(versionNotes.filter(view => kindOf(view.memo) === 'highlight'), page, x, y, 0);
+  if (!hit) { highlightMenu = null; return; }
+  const root = readerRoot.getBoundingClientRect();
+  highlightMenu = { view: hit, left: Math.max(8, Math.min(root.width - 260, event.clientX - root.left - 20)), top: Math.max(98, event.clientY - root.top + 14) };
+ }
+ function recolor(view: NoteView, color: string) {
+  highlightMenu = null;
+  if (view.editable && view.memo.color !== color) void persist(view.memo, { ...view.memo, color }).catch(() => {});
+ }
+ function askAboutHighlight(view: NoteView) {
+  highlightMenu = null;
+  const m = view.memo;
+  onselect?.({ arxivId, pdfFingerprint: m.fingerprint, page: m.page, text: m.text, coordinateSpace: 'viewport-normalized', rects: (m.rects ?? []).map(([x, y, width, height]) => ({ x: x / 10000, y: y / 10000, width: width / 10000, height: height / 10000 })) });
+ }
+ function memoOnHighlight(view: NoteView) {
+  highlightMenu = null;
+  const memo = newAnnotation(view.memo.page, { x: view.memo.x, y: Math.max(0, view.memo.y - 150) });
+  if (memo) editMemo({ editable: true, memo });
+ }
+ function shortcut(event: KeyboardEvent) {
+  if (!enabled || !pdf) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest('input,textarea,select,[contenteditable="true"]')) return;
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+   if (!readerRoot.contains(target) && target !== window.document.body) return;
+   event.preventDefault();
+   void (event.shiftKey ? redo() : undo());
+   return;
+  }
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.key === 'Escape' && tool !== 'select' && !citation) { tool = 'select'; return; }
+  const next = ({ v: 'select', h: 'highlight', p: 'pen', e: 'erase', n: 'note' } as Record<string, Tool>)[event.key.toLowerCase()];
+  if (next && readerRoot.contains(target)) { tool = next; event.preventDefault(); }
+ }
+ function editMemo(view: NoteView) { editingNote = view; noteText = view.memo.text; noteError = ''; }
+ function placeMemo(event: MouseEvent, number: number) {
+  const fingerprint = pdf?.fingerprints[0];
+  if (!fingerprint || noteBusy) return;
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const coord = (v:number) => Math.max(0,Math.min(10000,Math.round(v*10000)));
+  editMemo({editable:true,memo:{id:crypto.randomUUID(),arxivId,fingerprint,page:number,x:coord(event.detail ? (event.clientX-box.left)/box.width : .5),y:coord(event.detail ? (event.clientY-box.top)/box.height : .5),text:'',revision:0,deleted:false}});
+ }
+ async function writeMemo(deleted = false) {
+  const current = editingNote, text = noteText.trim();
+  if (!current?.editable || noteBusy || (!deleted && !text)) return;
+  noteBusy = true; noteError = '';
+  const before = current.memo.revision ? current.memo : null;
+  try {
+   await persist(before, deleted ? null : {...current.memo, text});
+   if (editingNote?.memo.id === current.memo.id) editingNote = null;
+  } catch { /* persist reports the error. */ } finally { noteBusy = false; }
+ }
+ async function toggleNotes() {
+  notesOpen = !notesOpen;
+  if (!notesOpen) return;
+  try { sharingNotes = await memoSharing(); } catch { sharingNotes = null; }
+ }
+ async function changeNoteSharing(enabled: boolean) {
+  try { sharingNotes = await memoSharing(enabled); confirmSharing = false; }
+  catch { noteError = '공유 설정을 저장하지 못했어요.'; }
+ }
+ let citationPosition = $state({left:12, top:98});
+ let citationTrigger: HTMLElement | null = null;
  let citationRevision = 0;
  type Metadata = { title: string; authors: string[]; submittedDate: string | null; doi: string | null; revisions: {version: string; date: string}[] };
  let info = $state.raw<Metadata | null>(null), infoOpen = $state(false), infoBusy = $state(false), infoError = $state(false);
  let infoRevision = 0;
- async function openInfo() {
+ const displayTitle = $derived(info?.title || title);
+ function openInfo() {
   if (infoOpen) { infoOpen = false; return; }
   closeCitation(); infoOpen = true;
+  void loadInfo(arxivId);
+  void loadPublication(arxivId);
+ }
+ type Venue = { venue: string; year: number | null; doi: string; kind: string };
+ type Publication = { journalRef: string | null; arxivDoi: { doi: string; record: { venue: string | null; year: number | null } } | null; search: { status: 'matched' | 'multiple' | 'none' | 'unavailable'; candidates: Venue[] }; scholarUrl: string };
+ let publication = $state.raw<Publication | null>(null), publicationBusy = $state(false), publicationFailed = $state(false);
+ async function loadPublication(id: string) {
+  if (publication || publicationBusy) return;
+  publicationBusy = true; publicationFailed = false;
+  try {
+   const response = await fetch(`/api/library/arxiv/${encodeURIComponent(id)}/publication`, {signal:AbortSignal.timeout(12000)});
+   if (!response.ok) throw new Error('publication');
+   const data = await response.json() as Publication;
+   if (id === documentId) publication = data;
+  } catch { if (id === documentId) publicationFailed = true; }
+  finally { if (id === documentId) publicationBusy = false; }
+ }
+ const kindLabel = (kind: string) => kind === 'journal-article' ? '저널' : kind === 'proceedings-article' ? '학술대회' : '도서';
+ async function loadInfo(id: string) {
   if (info || infoBusy) return;
   const revision = ++infoRevision;
   infoBusy = true; infoError = false;
   try {
-   const response = await fetch(`/api/library/arxiv/${encodeURIComponent(arxivId)}/metadata`, {signal:AbortSignal.timeout(8000)});
+   const response = await fetch(`/api/library/arxiv/${encodeURIComponent(id)}/metadata`, {signal:AbortSignal.timeout(8000)});
    if (!response.ok) throw new Error('Metadata unavailable');
    const data = await response.json() as Metadata;
    if (revision === infoRevision) info = data;
   } catch { if (revision === infoRevision) infoError = true; }
   finally { if (revision === infoRevision) infoBusy = false; }
  }
- function closeCitation() { citationRevision++; citation = null; reviewCitation = false; }
+ function closeCitation() { citationRevision++; citation = null; reviewCitation = false; citationTrigger = null; }
+ function dismissOutside(event: PointerEvent) {
+  if (citation && event.target instanceof Element && !event.target.closest('.citation-peek,.pdf-citation')) closeCitation();
+ }
  let scrollContainer: HTMLDivElement;
  let stack = $state<HTMLDivElement>();
  let pageSizes = $state.raw<Record<number, { width: number; height: number }>>({});
@@ -67,13 +257,14 @@
  const sourceUrl = $derived(validArxivId(arxivId) ? `https://arxiv.org/abs/${arxivId}` : null);
 
  $effect(() => {
-  const id = arxivId;
+  const id = documentId;
   void retry;
   let cancelled = false;
   const request = new AbortController();
   let task: PDFDocumentLoadingTask | undefined;
-  pdf = null; loading = true; failure = ''; selection = null; pageSizes = {}; closeCitation(); infoRevision++; info = null; infoOpen = false; infoError = false; infoBusy = false;
+  pdf = null; loading = true; failure = ''; selection = null; pageSizes = {}; closeCitation(); infoRevision++; info = null; infoOpen = false; infoError = false; infoBusy = false; publication = null; publicationBusy = false; publicationFailed = false;
   download = { received: 0, total: 0 }; prepared = false;
+  if (validArxivId(id)) void untrack(() => loadInfo(id));
   async function load() {
    try {
     const path = pdfPath(id);
@@ -173,18 +364,47 @@
     if (cancelled) return;
     const overlay = node.querySelector('.citation-links');
     for (const data of annotations.slice(0, 500)) {
-     if (data.subtype !== 'Link' || !isCitationDestination(data.dest) || !Array.isArray(data.rect) || data.rect.length !== 4 || !data.rect.every(Number.isFinite)) continue;
+     if (data.subtype !== 'Link' || !isInternalDestination(data.dest) || !Array.isArray(data.rect) || data.rect.length !== 4 || !data.rect.every(Number.isFinite)) continue;
      const [a,b,c,d,e,f] = viewport.transform;
      const [x,y,X,Y] = data.rect as number[];
      const [x1,y1,x2,y2] = [a*x+c*y+e, b*x+d*y+f, a*X+c*Y+e, b*X+d*Y+f];
      const left = Math.min(x1,x2), upper = Math.min(y1,y2), width = Math.abs(x2-x1), height = Math.abs(y2-y1);
      if (left < 0 || upper < 0 || width < 1 || height < 1 || left + width > viewport.width + 1 || upper+height > viewport.height+1 || width > 180 * scale || height > 36 * scale) continue;
      const button = window.document.createElement('button');
-     button.type = 'button'; button.className = 'pdf-citation'; button.setAttribute('aria-label', '참고 문헌 보기');
+     const citationLink = isCitationDestination(data.dest);
+     button.type = 'button'; button.className = 'pdf-citation'; button.setAttribute('aria-label', citationLink ? '참고 문헌 보기' : 'PDF 내부 참조로 이동');
      Object.assign(button.style, {left:`${left}px`,top:`${upper}px`,width:`${width}px`,height:`${height}px`});
      const key = data.dest;
-     button.addEventListener('click', () => void openCitation(document, key));
+     button.addEventListener('click', () => {
+      if (isCitationDestination(key)) void openCitation(document, key, button);
+      else void openInternalLink(document, key);
+     });
      overlay?.append(button);
+    }
+    // Some public PDFs color their bibliography labels but omit link annotations.
+    // Only labels with exactly one row in this PDF's bibliography become buttons.
+    if (overlay && !annotations.some(item => isInternalDestination(item.dest))) {
+     const index = await referenceIndex(document);
+     if (cancelled || !index.size) return;
+     const bounds = overlay.getBoundingClientRect();
+     let count = 0;
+     for (const span of container.querySelectorAll('span[role="presentation"]')) {
+      const child = span.firstChild;
+      if (child?.nodeType !== Node.TEXT_NODE || !child.textContent) continue;
+      for (const cite of citationLabels(child.textContent)) {
+       if (count >= 150) break;
+       if (!index.get(cite.label)) continue;
+       const range = window.document.createRange();
+       range.setStart(child,cite.start); range.setEnd(child,cite.end);
+       const rect = range.getBoundingClientRect();
+       if (!rect.width || !rect.height) continue;
+       const button = window.document.createElement('button');
+       button.type = 'button'; button.className = 'pdf-citation'; button.setAttribute('aria-label', `참고 문헌 [${cite.label}] 보기`);
+       Object.assign(button.style,{left:`${rect.left-bounds.left}px`,top:`${rect.top-bounds.top}px`,width:`${rect.width}px`,height:`${rect.height}px`});
+       button.onclick = () => void openLabelCitation(document,cite.label,button);
+       overlay.append(button); count++;
+      }
+     }
     }
    } catch (error) {
     if (!cancelled && (error as { name?: string })?.name !== 'RenderingCancelledException') {
@@ -196,10 +416,81 @@
   return { destroy() { cancelled = true; render?.cancel(); text?.cancel(); } };
  }
 
- async function openCitation(document: PDFDocumentProxy, key: string) {
+ async function openInternalLink(document: PDFDocumentProxy, key: string | unknown[]) {
+  closeCitation();
+  const revision = citationRevision;
+  try {
+   const dest = typeof key === 'string' ? await document.getDestination(key) : key;
+   if (!Array.isArray(dest) || !isInternalDestination(dest)) return;
+   const ref = dest[0];
+   const target = (typeof ref === 'number' ? ref : await document.getPageIndex(ref as Parameters<PDFDocumentProxy['getPageIndex']>[0])) + 1;
+   if (target < 1 || target > document.numPages) return;
+   const targetPage = await document.getPage(target);
+   if (pdf !== document || revision !== citationRevision) return;
+   const mode = (dest[1] as {name:string}).name;
+   const x = mode === 'XYZ' || mode === 'FitR' || mode === 'FitV' || mode === 'FitBV' ? dest[2] : null;
+   const y = mode === 'XYZ' ? dest[3] : mode === 'FitH' || mode === 'FitBH' ? dest[2] : mode === 'FitR' ? dest[5] : null;
+   const viewport = targetPage.getViewport({scale:actualZoom});
+   const [, offset] = viewport.convertToViewportPoint(typeof x === 'number' ? x : targetPage.view[0], typeof y === 'number' ? y : targetPage.view[3]);
+   changePage(target);
+   jump(target, Math.max(0, offset - 16));
+  } catch { /* Broken internal destinations do not initiate any external action. */ }
+ }
+
+ type IndexedReference = {target:number; offset:number; text:string};
+ const referenceIndexes = new WeakMap<PDFDocumentProxy,Promise<Map<string,IndexedReference|null>>>();
+ async function indexReferences(document: PDFDocumentProxy) {
+  const index = new Map<string,IndexedReference|null>();
+  if (document.numPages > 64) return index;
+  let inReferences = false;
+  for (let number=1; number<=document.numPages; number++) {
+   const pdfPage = await document.getPage(number);
+   if (pdf !== document) return new Map<string,IndexedReference|null>();
+   const items = (await pdfPage.getTextContent()).items.filter(item => 'str' in item).slice(0,12000);
+   const middle = pdfPage.view[2] / 2;
+   for (const [position,item] of items.entries()) {
+    // Small caps headings are split into separate items ("R" + "EFERENCES").
+    const line = items.slice(position, position + 4).filter(other => Math.abs(other.transform[5] - item.transform[5]) < 1.5).map(other => other.str).join('').replace(/\s+/g,'');
+    if (/^(?:\d+\.?|[IVX]+\.?)?(?:references|bibliography)$/i.test(line)) { inReferences = true; continue; }
+    if (/^\s*(?:appendix\b|[A-Z]\s+(?:Appendix|Supplementary)\b)/i.test(item.str)) inReferences = false;
+    if (!inReferences) continue;
+    const label = bibliographyLabel.exec(item.str)?.[1];
+    const y = item.transform[5];
+    if (!label || pdfPage.rotate !== 0) continue;
+    // Two-column bibliographies share baselines; keep this label's column only.
+    const left = item.transform[4] < middle;
+    const column = items.filter(other => left ? other.transform[4] < middle - 4 : other.transform[4] >= middle - 12);
+    const row = referenceAt(column,y-2);
+    if (!row || bibliographyLabel.exec(row.text)?.[1] !== label || row.text.replace(bibliographyLabel,'').trim().length < 12) continue;
+    index.set(label,index.has(label) ? null : {target:number,offset:Math.max(0,pdfPage.view[3]-y-14),text:row.text});
+   }
+  }
+  return index;
+ }
+ function referenceIndex(document: PDFDocumentProxy) {
+  let pending = referenceIndexes.get(document);
+  if (!pending) { pending = indexReferences(document).catch(() => new Map()); referenceIndexes.set(document,pending); }
+  return pending;
+ }
+ async function openLabelCitation(document: PDFDocumentProxy, label: string, trigger: HTMLElement) {
+  const revision = beginCitation(trigger);
+  try {
+   const row = (await referenceIndex(document)).get(label);
+   if (revision !== citationRevision || pdf !== document) return;
+   citation = row ? {target:row.target,offset:row.offset,pending:false,anchor:{arxivId,pdfFingerprint:document.fingerprints[0],page:row.target,text:row.text,coordinateSpace:'viewport-normalized',rects:[]}} : {pending:false};
+  } catch { if (revision === citationRevision) citation = {pending:false}; }
+ }
+ function beginCitation(trigger: HTMLElement) {
+  citationTrigger = trigger;
+  const bounds = readerRoot.getBoundingClientRect(), point = trigger.getBoundingClientRect();
+  citationPosition = {left:Math.max(12, Math.min(bounds.width - 392, point.left - bounds.left)), top:Math.max(98, Math.min(bounds.height - 250, point.bottom - bounds.top + 8))};
   const revision = ++citationRevision;
   reviewCitation = false; infoOpen = false;
   citation = {pending:true};
+  return revision;
+ }
+ async function openCitation(document: PDFDocumentProxy, key: string, trigger: HTMLElement) {
+  const revision = beginCitation(trigger);
   try {
    const dest = await document.getDestination(key);
    if (!dest?.length) throw new Error('Missing citation destination');
@@ -236,6 +527,7 @@
   saveTimer = setTimeout(() => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Best effort. */ } }, 150);
  }
  function updateScroll() {
+  if (!enabled) return;
   if (scrollFrame) return;
   scrollFrame = requestAnimationFrame(() => {
    scrollFrame = 0;
@@ -270,23 +562,84 @@
   jump(number, ratio * (sheet(number)?.offsetHeight ?? 0));
  }
  function changeZoom(next: number) { return configureView({zoom:next, fit:false}); }
+ let foundBodyPage = $state.raw<{ source: NonNullable<typeof evidence>; page: number; fingerprint: string } | null>(null);
+ let bodyLookup = $state<'checking' | 'missing' | 'too_long'>('checking');
+ const verifiedBytes = new WeakMap<PDFDocumentProxy,Promise<string>>();
+ let pageProof = $state.raw<{ source:NonNullable<typeof evidence>; fingerprint:string } | null>(null);
+ let pageMismatch = $state(false);
+ $effect(() => {
+  const requested = evidence, document = pdf;
+  pageProof = null; pageMismatch = false;
+  if (requested?.kind !== 'page' || !document) return;
+  const fingerprint = document.fingerprints[0];
+  if (requested.arxivId !== documentId || requested.page < 1 || requested.page > document.numPages || !fingerprint) {pageMismatch=true;return;}
+  let cancelled = false;
+  let pending = verifiedBytes.get(document);
+  if (!pending) {
+   pending = document.getData().then(bytes => crypto.subtle.digest('SHA-256', new Uint8Array(bytes))).then(hash => Array.from(new Uint8Array(hash),b => b.toString(16).padStart(2,'0')).join(''));
+   verifiedBytes.set(document,pending);
+  }
+  void pending.then(digest => {
+   if (cancelled) return;
+   if (digest === requested.sha256) pageProof = {source:requested,fingerprint};
+   else {
+    pageMismatch = true;
+    if (requested.sha256) onEvidenceVersionMismatch?.(requested.arxivId,requested.sha256);
+   }
+  }, () => {if (!cancelled) pageMismatch = true;});
+  return () => {cancelled=true;};
+ });
+ const activeEvidence = $derived(evidence?.kind === 'page'
+  ? pageProof && pageProof.source === evidence ? {...evidence,fingerprint:pageProof.fingerprint} : null
+  : evidence?.kind === 'body'
+  ? foundBodyPage && foundBodyPage.source === evidence ? { ...evidence, page:foundBodyPage.page, fingerprint:foundBodyPage.fingerprint } : null
+  : evidence);
+ $effect(() => {
+  const requested = evidence, document = pdf;
+  foundBodyPage = null; bodyLookup = 'checking';
+  if (!requested || requested.kind !== 'body' || requested.arxivId !== documentId || !document) return;
+  if (document.numPages > 64) { bodyLookup = 'too_long'; return; }
+  let cancelled = false;
+  async function find() {
+   const needle = normalizePdfQuote(requested!.quote);
+   let matched = 0;
+   for (let number = 1; number <= document!.numPages; number++) {
+    const contents = await (await document!.getPage(number)).getTextContent();
+    if (cancelled) return;
+    const chunks = contents.items.filter(item => 'str' in item).map(item => item.str);
+    if (chunks.reduce((n,s) => n+s.length,0) > 160000) { bodyLookup = 'too_long'; return; }
+    const text = normalizePdfQuote(chunks.join(''));
+    const index = text.indexOf(needle);
+    if (index < 0) continue;
+    if (matched || text.indexOf(needle,index+1) >= 0) { bodyLookup = 'missing'; return; }
+    matched = number;
+   }
+   if (cancelled) return;
+   if (matched && document!.fingerprints[0]) foundBodyPage = {source:requested!,page:matched,fingerprint:document!.fingerprints[0]};
+   else bodyLookup = 'missing';
+  }
+  void find().catch(() => { if (!cancelled) bodyLookup = 'missing'; });
+  return () => { cancelled = true; };
+ });
  let marks = $state.raw<ReturnType<typeof quoteRects>>([]);
  let evidenceState = $state<'checking' | 'found' | 'missing' | 'different'>('checking');
  let evidenceJump = 0;
  function highlightIfReady(number: number) {
-  if (!pdf || !evidence || number !== evidence.page || evidence.arxivId !== arxivId || pdf.fingerprints[0] !== evidence.fingerprint) return;
+  const anchor = activeEvidence;
+  if (!pdf || !anchor || number !== anchor.page || anchor.arxivId !== arxivId || pdf.fingerprints[0] !== anchor.fingerprint) return;
   const target = sheet(number), layer = target?.querySelector<HTMLElement>('.textLayer[data-ready]');
+  if (anchor.kind === 'page' && !anchor.quote) { evidenceState = 'missing'; return; }
   if (!target || !layer) return;
-  marks = quoteRects(layer, target, evidence.quote);
+  marks = quoteRects(layer, target, anchor.quote, anchor.kind === 'page');
   evidenceState = marks.length ? 'found' : 'missing';
   if (marks.length && evidenceJump) { evidenceJump = 0; jump(number, Math.max(0, marks[0].y * target.offsetHeight - 30)); }
  }
  $effect(() => {
-  const requested = evidence, document = pdf, targetStack = stack, scale = actualZoom;
+  const requested = activeEvidence, document = pdf, targetStack = stack, scale = actualZoom;
   void scale;
   marks = []; evidenceState = 'checking';
   if (!requested || !document || !targetStack) return;
-  if (requested.arxivId !== arxivId || requested.fingerprint !== document.fingerprints[0] || requested.page > document.numPages) { evidenceState = 'different'; return; }
+  if (requested.arxivId !== documentId || requested.fingerprint !== document.fingerprints[0] || requested.page > document.numPages) { evidenceState = 'different'; return; }
   let cancelled = false;
   void tick().then(() => {
    if (cancelled) return;
@@ -312,15 +665,16 @@
    coordinateSpace: 'viewport-normalized', rects: selectionRects(Array.from(range.getClientRects()), target.getBoundingClientRect()) };
  }
  function captureSelection() {
-  if (selectionMode === 'manual') selection = selectedAnchor();
+  if (selectionMode === 'manual' && tool === 'select') selection = selectedAnchor();
  }
  function commitDraftSelection() {
-  if (selectionMode !== 'draft' || !onselect) return;
+  if (tool === 'highlight') { highlightSelection(); return; }
+  if (tool !== 'select' || selectionMode !== 'draft' || !onselect) return;
   const anchor = selectedAnchor();
   if (anchor) onselect(anchor);
  }
  function beginPointerSelection(event: PointerEvent) {
-  selectingWithPointer = selectionMode === 'draft' && event.button === 0 && event.target instanceof Element && !!stack?.contains(event.target) && !!event.target.closest('.textLayer');
+  selectingWithPointer = (selectionMode === 'draft' || tool === 'highlight') && event.button === 0 && event.target instanceof Element && !!stack?.contains(event.target) && !!event.target.closest('.textLayer');
  }
  function endPointerSelection() {
   if (!selectingWithPointer) return;
@@ -329,15 +683,15 @@
  }
 </script>
 
-<svelte:document onselectionchange={captureSelection}
- onpointerdown={beginPointerSelection} onpointerup={endPointerSelection} onpointercancel={() => selectingWithPointer = false}
- onkeyup={(event) => { if (event.key === 'Shift' || (event.shiftKey && event.key.startsWith('Arrow'))) commitDraftSelection(); }}
- onkeydown={(event) => { if (citation && event.key === 'Escape') closeCitation(); }} />
+<svelte:document onselectionchange={() => {if (enabled) captureSelection();}}
+ onpointerdown={(event) => { if (enabled) {dismissOutside(event); beginPointerSelection(event);} }} onpointerup={() => {if (enabled) endPointerSelection();}} onpointercancel={() => selectingWithPointer = false}
+ onkeyup={(event) => { if (enabled && (event.key === 'Shift' || (event.shiftKey && event.key.startsWith('Arrow')))) commitDraftSelection(); }}
+ onkeydown={(event) => { shortcut(event); if (enabled && citation && event.key === 'Escape') { const trigger = citationTrigger; closeCitation(); trigger?.focus({preventScroll:true}); } }} />
 
-<aside class="paper-reader" aria-label="논문 PDF 리더">
+<aside class="paper-reader" bind:this={readerRoot} aria-label="논문 PDF 리더">
  <header class="reader-bar">
-  <div class="reader-title" title={`${title} · arXiv ${arxivId}`}>
-   <strong>{title}</strong>
+  <div class="reader-title" title={`${displayTitle} · arXiv ${arxivId}`}>
+   <strong>{displayTitle}</strong>
    {#if onclose}<button class="icon tab-close" type="button" title="리더 닫기" aria-label="리더 닫기" onclick={onclose}>×</button>{/if}
   </div>
   <div class="reader-header-actions">
@@ -360,16 +714,79 @@
    <button type="button" aria-pressed={!two} onclick={() => configureView({layout:'one'})}><span class="layout-glyph" aria-hidden="true">▯</span>한 쪽</button>
    <button type="button" aria-pressed={two} disabled={!twoAvailable} title={twoAvailable ? '두 쪽씩 나란히 보기' : '리더를 넓히면 쓸 수 있어요'} onclick={() => configureView({layout:'two'})}><span class="layout-glyph" aria-hidden="true">▯▯</span>두 쪽</button>
   </div>
+  <div class="control-group annotation-tools" role="group" aria-label="필기 도구">
+   {#each [['select','선택','V','↖'],['highlight','형광펜','H','▮'],['pen','펜','P','✎'],['erase','지우개','E','⌫'],['note','메모','N','▢']] as [id, label, key, glyph] (id)}
+    <button type="button" disabled={!pdf} aria-pressed={tool === id} title={`${label} (${key})`} aria-label={label} onclick={() => { tool = id as Tool; highlightMenu = null; }}><span aria-hidden="true">{glyph}</span></button>
+   {/each}
+   {#if tool === 'highlight' || tool === 'pen'}
+    <span class="tool-sep" aria-hidden="true"></span>
+    {#each tool === 'highlight' ? HIGHLIGHT_COLORS : PEN_COLORS as color (color)}
+     <button type="button" class="swatch" aria-label={`색 ${color}`} aria-pressed={(tool === 'highlight' ? highlightColor : penColor) === color} style:--swatch={COLOR_VALUES[color]} onclick={() => { if (tool === 'highlight') highlightColor = color; else penColor = color; }}></button>
+    {/each}
+    {#if tool === 'pen'}{#each [1,2,3] as w (w)}<button type="button" class="stroke-width" aria-label={`굵기 ${w}`} aria-pressed={penWidth === w} onclick={() => penWidth = w}><span style:height={`${w + 1}px`}></span></button>{/each}{/if}
+   {/if}
+   <span class="tool-sep" aria-hidden="true"></span>
+   <button type="button" aria-label="실행 취소" title="실행 취소 (⌘Z)" disabled={!history.length} onclick={undo}>↶</button>
+   <button type="button" aria-label="다시 실행" title="다시 실행 (⇧⌘Z)" disabled={!future.length} onclick={redo}>↷</button>
+   <button type="button" class="list-button" aria-expanded={notesOpen} onclick={toggleNotes}>목록 {versionNotes.length || ''}</button>
+  </div>
   <div class="reader-actions">
    {#if evidence}
-    <div class="evidence-nav" title={evidenceState === 'different' ? 'PDF 버전이 달라 위치를 표시할 수 없어요' : evidenceState === 'missing' ? '정확한 문장을 찾지 못해 쪽만 표시했어요' : ''}>
-     <span class="evidence-label" role="status">{evidenceState === 'found' ? `근거 · PDF ${evidence.page}쪽` : evidenceState === 'missing' ? '쪽만 표시' : evidenceState === 'different' ? '버전 다름' : '근거 확인 중…'}</span>
+    <div class="evidence-nav" class:selection-evidence={evidence.kind === 'selection'} title={evidenceState === 'different' ? 'PDF 버전이 달라 위치를 표시할 수 없어요' : evidenceState === 'missing' ? '정확한 문장을 찾지 못해 쪽만 표시했어요' : ''}>
+     <span class="evidence-label" role="status">{evidence.kind === 'page' && !activeEvidence ? (pageMismatch ? '인용한 PDF 버전과 달라요' : '인용한 PDF 버전 확인 중…') : evidence.kind === 'body' && !activeEvidence ? (bodyLookup === 'too_long' ? 'PDF 검색 범위 초과' : bodyLookup === 'missing' ? 'PDF에서 정확한 위치를 못 찾았어요' : 'PDF에서 원문 찾는 중…') : evidenceState === 'found' ? `${evidence.kind === 'selection' ? '선택' : '근거'} · PDF ${activeEvidence?.page}쪽` : evidenceState === 'missing' ? `PDF ${activeEvidence?.page}쪽${evidence.kind === 'page' && !evidence.quote ? ' · 페이지 참조' : ' · 위치 미확인'}` : evidenceState === 'different' ? '버전 다름' : '근거 확인 중…'}</span>
+     {#if evidence.kind === 'page' && onEvidenceReturn && evidenceState !== 'found'}<button type="button" aria-label="답변의 인용으로 돌아가기" onclick={onEvidenceReturn}>↩</button>{/if}
      {#if onclearEvidence}<button type="button" aria-label="근거 표시 닫기" onclick={onclearEvidence}>×</button>{/if}
     </div>
    {/if}
    {#if sourceUrl}<button class="icon" type="button" aria-label="논문 정보" title="논문 정보" aria-expanded={infoOpen} onclick={openInfo}>ⓘ</button>{/if}
   </div>
  </nav>
+ {#if activeEvidence?.kind === 'page' && evidenceState === 'missing' && activeEvidence.quote}
+  <details class="evidence-excerpt" open>
+   <summary>PDF {activeEvidence.page}쪽 원문 발췌 · 줄 위치를 맞추지 못했어요</summary>
+   <blockquote>{activeEvidence.quote}</blockquote>
+  </details>
+ {/if}
+ {#if toolHints[tool]}<div class="memo-hint" role="status">{toolHints[tool]} · Esc로 선택 모드</div>{/if}
+ {#if toast}<div class="annotation-toast" role="status">{toast}<button type="button" onclick={() => { toast = ''; void undo(); }}>되돌리기</button></div>{/if}
+ {#if highlightMenu}
+  {@const view = highlightMenu.view}
+  <div class="highlight-menu" role="dialog" aria-label="형광펜" style:left={`${highlightMenu.left}px`} style:top={`${highlightMenu.top}px`}>
+   {#if view.editable}{#each HIGHLIGHT_COLORS as color (color)}<button type="button" class="swatch" aria-label={`색 ${color}`} aria-pressed={view.memo.color === color} style:--swatch={COLOR_VALUES[color]} onclick={() => recolor(view, color)}></button>{/each}{/if}
+   {#if onselect}<button type="button" onclick={() => askAboutHighlight(view)}>이 부분 질문</button>{/if}
+   {#if view.editable}<button type="button" onclick={() => memoOnHighlight(view)}>메모 달기</button><button type="button" onclick={() => { highlightMenu = null; void persist(view.memo, null).then(() => showToast('형광펜을 지웠어요')).catch(() => {}); }}>지우기</button>{/if}
+   <button type="button" aria-label="닫기" onclick={() => highlightMenu = null}>×</button>
+  </div>
+ {/if}
+ {#if noteError}<div class="memo-hint" role="alert">{noteError}</div>{/if}
+ {#if notesOpen}
+  <section class="memo-panel" aria-label="이 논문의 메모">
+   <header><strong>이 논문의 메모</strong><button type="button" onclick={() => {notesOpen=false;confirmSharing=false;}}>닫기</button></header>
+   {#if !versionNotes.length}<p>이 PDF에 저장된 필기가 없어요.</p>{/if}
+   {#each versionNotes.filter(view => kindOf(view.memo) !== 'ink') as view (`${view.memo.id}:${view.editable}`)}
+    <button class="memo-list-item" type="button" onclick={() => {changePage(view.memo.page); jump(view.memo.page,Math.max(0,(sheet(view.memo.page)?.offsetHeight ?? 0)*view.memo.y/10000-60)); if (kindOf(view.memo) === 'memo') editMemo(view);}}>PDF {view.memo.page}쪽 · {kindOf(view.memo) === 'highlight' ? '형광펜' : '메모'}{view.editable ? '' : ' · 다른 호스트'}<span class:quote-line={kindOf(view.memo) === 'highlight'} style:--mark={kindOf(view.memo) === 'highlight' ? COLOR_VALUES[view.memo.color ?? 'yellow'] : undefined}>{view.memo.text}</span></button>
+   {/each}
+   {#each [...new Set(versionNotes.filter(view => kindOf(view.memo) === 'ink').map(view => view.memo.page))] as inkPage (inkPage)}
+    <button class="memo-list-item" type="button" onclick={() => changePage(inkPage)}>PDF {inkPage}쪽 · 펜 필기 {versionNotes.filter(view => kindOf(view.memo) === 'ink' && view.memo.page === inkPage).length}획<span>p.{inkPage} 열기</span></button>
+   {/each}
+   <div class="memo-sharing">
+    {#if sharingNotes === true}<button type="button" onclick={() => changeNoteSharing(false)}>메모 공유 중지</button>
+    {:else if sharingNotes === false && !confirmSharing}<button type="button" onclick={() => confirmSharing=true}>호스트 간 메모 공유 설정</button>{/if}
+    {#if confirmSharing}<p>양쪽 호스트에서 이 설정과 서재 공유를 켜면, 승인된 호스트에 이전 메모와 새 메모가 전송돼요. 이미 받은 사본은 공유를 꺼도 남아요.</p><button type="button" onclick={() => changeNoteSharing(true)}>동의하고 공유 켜기</button> <button type="button" onclick={() => confirmSharing=false}>취소</button>{/if}
+   </div>
+  </section>
+ {/if}
+ {#if editingNote}
+  <div class="memo-editor" role="dialog" aria-label="PDF 메모">
+   <strong>메모 · PDF {editingNote.memo.page}쪽</strong>
+   <textarea aria-label="메모 내용" placeholder="생각을 적어 두세요" maxlength="2000" bind:value={noteText} readonly={!editingNote.editable || noteBusy}></textarea>
+   <div class="memo-buttons">
+    {#if editingNote.editable && editingNote.memo.revision}<button type="button" disabled={noteBusy} onclick={() => writeMemo(true)}>삭제</button>{/if}
+    <button type="button" disabled={noteBusy} onclick={() => editingNote=null}>닫기</button>
+    {#if editingNote.editable}<button type="button" class="memo-save" disabled={noteBusy || !noteText.trim()} onclick={() => writeMemo()}>저장</button>{/if}
+   </div>
+  </div>
+ {/if}
  {#if selectionMode === 'manual' && selection && onselect}
   <div class="selection-tool" role="group" aria-label="선택한 문장">
    <span>p.{selection.page} · {selection.text.length}자 선택</span>
@@ -389,21 +806,36 @@
      <dt>제출일</dt><dd>{info.submittedDate ?? '미기재'}</dd>
      <dt>DOI</dt><dd>{info.doi ?? '미기재'}</dd>
      <dt>제출·개정 이력</dt><dd>{#if info.revisions.length}<ul>{#each info.revisions as item}<li>{item.version} · {item.date}</li>{/each}</ul>{:else}확인된 버전 이력이 없어요.{/if}</dd>
+     <dt>게재처</dt>
+     <dd class="publication">
+      {#if publicationBusy}<span role="status">출판 기록을 찾고 있어요…</span>
+      {:else if publicationFailed}확인하지 못했어요.
+      {:else if publication}
+       {#if publication.journalRef}<p>{publication.journalRef}<small>arXiv 저자 기재</small></p>{/if}
+       {#if publication.arxivDoi?.record.venue}<p>{publication.arxivDoi.record.venue}{publication.arxivDoi.record.year ? ` · ${publication.arxivDoi.record.year}` : ''}<small>arXiv에 등록된 DOI · <a href={`https://doi.org/${publication.arxivDoi.doi}`} target="_blank" rel="noopener noreferrer">{publication.arxivDoi.doi}</a></small></p>{/if}
+       {#each publication.search.candidates as item (item.doi)}
+        {#if item.doi !== publication.arxivDoi?.doi}<p>{item.venue}{item.year ? ` · ${item.year}` : ''} · {kindLabel(item.kind)}<small>{publication.search.status === 'multiple' ? '후보 · ' : ''}Crossref 제목·저자 일치 · <a href={`https://doi.org/${item.doi}`} target="_blank" rel="noopener noreferrer">{item.doi}</a></small></p>{/if}
+       {/each}
+       {#if !publication.journalRef && !publication.arxivDoi?.record.venue && !publication.search.candidates.length}<p>{publication.search.status === 'unavailable' ? 'Crossref를 조회하지 못했어요.' : '확인된 게재 기록이 없어요. 아직 프리프린트일 수 있어요.'}</p>{/if}
+       <a href={publication.scholarUrl} target="_blank" rel="noopener noreferrer">Google Scholar에서 직접 확인 ↗</a>
+      {/if}
+     </dd>
     </dl>
    {/if}
    {#if sourceUrl}<a href={sourceUrl} target="_blank" rel="noopener noreferrer">공식 arXiv 서지 페이지 ↗</a>{/if}
   </section>
  {/if}
  {#if citation}
-  <section class="citation-card" aria-label="참고 문헌">
+  <section class="citation-card citation-peek" aria-label="참고 문헌" style:--peek-left={`${citationPosition.left}px`} style:--peek-top={`${citationPosition.top}px`}>
    <header><strong>참고 문헌 {#if citation.target}<span class="source-badge">PDF {citation.target}쪽</span>{/if}</strong><button type="button" aria-label="참고 문헌 닫기" onclick={closeCitation}>×</button></header>
    {#if citation.pending}<p role="status">참고문헌을 찾는 중이에요.</p>
    {:else}
-    <p>{citation.anchor?.text ?? '이 링크가 가리키는 참고문헌 문구를 확인하지 못했어요.'}</p>
-    {#if citation.doi}<p>DOI: {citation.doi}</p>{/if}
-    <div class="control-group">
+    {#if citation.anchor}
+     {#key citation.anchor}<ReferencePeek anchor={citation.anchor} linkedDoi={citation.doi} onopen={onopenreference ? (id) => { onopenreference?.(id); closeCitation(); } : undefined} onopenarxiv={onopenarxiv ? (paper) => { onopenarxiv?.(paper); closeCitation(); } : undefined} oncontinuechat={oncontinuechat ? (draft) => { oncontinuechat?.(draft); closeCitation(); } : undefined} />{/key}
+    {:else}<p>이 링크가 가리키는 참고문헌 문구를 확인하지 못했어요.</p>{/if}
+    <div class="control-group peek-secondary">
      {#if citation.target}<button type="button" onclick={() => { const target = citation?.target; const offset = citation?.offset ?? 0; if (target) { changePage(target); jump(target, offset * actualZoom); closeCitation(); } }}>PDF {citation.target}쪽으로 이동</button>{/if}
-     {#if citation.anchor && onopenreference}<button type="button" class="primary-action" onclick={() => reviewCitation = !reviewCitation}>{reviewCitation ? '서지 확인 접기' : '서재에서 확인 · 검색'}</button>{/if}
+     {#if citation.anchor && onopenreference}<button type="button" onclick={() => reviewCitation = !reviewCitation}>{reviewCitation ? '편집 닫기' : '인용 정보 직접 확인'}</button>{/if}
     </div>
     {#if citation.anchor && reviewCitation && onopenreference}
      <ReferenceLookup selection={citation.anchor} linkedDoi={citation.doi} onopen={(id) => { onopenreference?.(id); closeCitation(); }} onclose={() => reviewCitation = false} />
@@ -431,16 +863,28 @@
    <div class="sheet-stack" class:two bind:this={stack}>
     {#each pageNumbers as number (number)}
      {@const dimensions = size(number)}
-     <section class="sheet" data-page={number} aria-label="PDF {number}쪽" style:width="{dimensions.width * actualZoom}px" style:height="{dimensions.height * actualZoom}px">
-      {#if nearPage(number, page) || (two && Math.abs(number - page) <= 4)}
+     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions (Highlight menu: pointer shortcut; the list offers the same actions.) -->
+     <section class="sheet" data-page={number} aria-label="PDF {number}쪽" style:width="{dimensions.width * actualZoom}px" style:height="{dimensions.height * actualZoom}px" onclick={(event) => sheetClick(event, number)}>
+      {#if noteMode && nearPage(number,page)}<button class="memo-place" type="button" aria-label={`PDF ${number}쪽에 메모 붙이기`} onclick={(event) => placeMemo(event,number)}></button>{/if}
+      {#if enabled && (nearPage(number, page) || (two && Math.abs(number - page) <= 4))}
+       <SheetAnnotations page={number} widthPt={dimensions.width} heightPt={dimensions.height} views={versionNotes.filter(({memo}) => memo.page === number && kindOf(memo) !== 'memo')} {tool} {penColor} {penWidth} oncommit={(points) => commitInk(number, points)} onerase={(x, y) => eraseAt(number, x, y)} />
+      {/if}
+      {#each versionNotes.filter(({memo}) => memo.page === number && kindOf(memo) === 'memo') as view (`${view.memo.id}:${view.editable}`)}
+       <button class="memo-pin" type="button" style:left={`${view.memo.x/100}%`} style:top={`${view.memo.y/100}%`} aria-label={`PDF ${number}쪽 메모 열기`} onclick={() => editMemo(view)}>✎</button>
+      {/each}
+      {#if enabled && (nearPage(number, page) || (two && Math.abs(number - page) <= 4))}
        {#key actualZoom}
         <div class="sheet-content" use:renderSheet={{document: pdf, number, scale: actualZoom}}>
          <canvas aria-label="PDF {number}쪽"></canvas>
          <div class="textLayer"></div>
          <div class="citation-links"></div>
-         {#if evidence?.page === number && marks.length}
-          <div class="evidence-layer" aria-hidden="true">
-           {#each marks as mark}<span class="evidence-mark" style:left={`${mark.x * 100}%`} style:top={`${mark.y * 100}%`} style:width={`${mark.width * 100}%`} style:height={`${mark.height * 100}%`}></span>{/each}
+         {#if activeEvidence?.page === number && marks.length}
+          <div class="evidence-layer" class:selection-evidence={activeEvidence.kind === 'selection'}>
+           {#each marks as mark}<span aria-hidden="true" class="evidence-mark" style:left={`${mark.x * 100}%`} style:top={`${mark.y * 100}%`} style:width={`${mark.width * 100}%`} style:height={`${mark.height * 100}%`}></span>{/each}
+           {#if activeEvidence.kind !== 'selection'}
+            {#if onEvidenceReturn}<button class="evidence-number" type="button" title="답변의 근거로 이동" aria-label="답변의 근거로 이동" style:top={`${marks[0].y * 100}%`} onclick={onEvidenceReturn}>{activeEvidence.number ?? 1}</button>
+            {:else}<span class="evidence-number" aria-hidden="true" style:top={`${marks[0].y * 100}%`}>1</span>{/if}
+           {/if}
           </div>
          {/if}
          <p class="sheet-error" role="alert" hidden>이 쪽을 표시하지 못했어요.</p>
@@ -469,6 +913,36 @@
  .icon { display:inline-flex; align-items:center; justify-content:center; width:30px; height:30px; padding:0; border:0; border-radius:8px; color:#55555a; background:transparent; font-size:16px; }
  a.icon:hover { background:#f1f1f3; }
  .reader-controls .icon { width:24px; height:28px; }
+ .annotation-tools button,.memo-panel button,.memo-editor button { border:1px solid #dedee3; border-radius:6px; padding:4px 8px; background:white; color:#353538; }
+ .annotation-tools button[aria-pressed=true]:not(.swatch) { background:#262627; color:white; }
+ .publication p { margin:0 0 4px; }
+ .publication small { display:block; color:#71717a; font-size:11px; }
+ .evidence-excerpt { flex:none; padding:6px 12px; border-bottom:1px solid #e6e6e8; font-size:12px; }
+ .evidence-excerpt summary { cursor:pointer; }
+ .evidence-excerpt blockquote { margin:6px 0; border-left:2px solid #e0a800; padding-left:9px; max-height:5.5em; overflow:auto; }
+ .memo-hint { padding:5px 12px; font-size:12px; color:#6c4c13; background:#fff4df; }
+ .memo-panel,.memo-editor { position:absolute; right:12px; top:100px; z-index:30; width:min(calc(100% - 24px),320px); max-height:65%; overflow:auto; background:#fff9e9; border:1px solid #e6ce92; border-radius:12px; box-shadow:0 8px 28px #0003; padding:12px; color:#443617; font-size:13px; }
+ .memo-editor { z-index:31; }
+ .memo-panel header,.memo-buttons { display:flex; justify-content:space-between; gap:6px; align-items:center; }
+ .annotation-tools button { min-width:28px; height:28px; padding:0 6px; }
+ .annotation-tools .tool-sep { width:1px; height:18px; background:#e0e0e3; margin:0 3px; }
+ .swatch { width:20px !important; min-width:20px !important; height:20px !important; padding:0 !important; border-radius:50% !important; background:var(--swatch) !important; border:2px solid #fff !important; box-shadow:0 0 0 1px #c8c8cd; }
+ .swatch[aria-pressed=true] { box-shadow:0 0 0 2px #262627; }
+ .stroke-width { display:inline-grid; place-items:center; }
+ .stroke-width span { display:block; width:14px; background:currentColor; border-radius:2px; }
+ .annotation-tools .stroke-width[aria-pressed=true] span { background:#fff; }
+ .annotation-toast { position:absolute; left:50%; bottom:20px; transform:translateX(-50%); z-index:40; display:flex; gap:10px; align-items:center; padding:7px 12px; border-radius:9px; background:#1f1f23; color:#fff; font-size:12.5px; }
+ .annotation-toast button { color:#a9c2ff; font-weight:650; }
+ .highlight-menu { position:absolute; z-index:35; display:flex; flex-wrap:wrap; gap:5px; align-items:center; max-width:260px; padding:7px; border-radius:10px; border:1px solid #e0e0e3; background:#fff; box-shadow:0 6px 22px #0002; font-size:12px; }
+ .highlight-menu button:not(.swatch) { padding:3px 7px; border-radius:6px; border:1px solid #e0e0e3; background:#fff; }
+ .memo-list-item .quote-line { border-left:3px solid var(--mark); padding-left:6px; }
+ .memo-list-item { display:block; width:100%; text-align:left; margin-top:6px; }
+ .memo-list-item span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+ .memo-sharing { margin-top:10px; border-top:1px solid #e6ce92; padding-top:8px; }
+ .memo-editor textarea { display:block; width:100%; min-height:90px; border:1px solid #e6ce92; border-radius:6px; padding:8px; margin:8px 0; background:#fffcf3; color:#332812; }
+ .memo-editor .memo-save { background:#f8df93; border-color:#d5b65d; }
+ .memo-place { position:absolute; inset:0; z-index:12; cursor:crosshair; background:transparent; }
+ .memo-pin { position:absolute; z-index:13; width:26px; height:26px; transform:translate(-50%,-50%); border-radius:5px; background:#ffe082; color:#473506; border:1px solid #d4a943; box-shadow:0 2px 5px #0003; }
  .reader-actions .icon { width:28px; }
  .reader-actions .icon[aria-expanded=true] { background:#e8eefc; color:#1f48a3; }
  button:hover:not(:disabled) { background:#f1f1f3; }
@@ -497,6 +971,11 @@
  .evidence-nav { display:inline-flex; align-items:center; gap:4px; height:28px; padding:0 4px 0 8px; border-radius:7px; border:1px solid #f0dcb4; background:#fffaeb; color:#7a5200; }
  .evidence-label { font-size:11px; font-weight:600; white-space:nowrap; }
  .evidence-nav button { width:22px; height:22px; padding:0; border:0; border-radius:5px; background:transparent; color:inherit; }
+ .evidence-nav.selection-evidence { color:#1f48a3; border-color:#d7e2fa; background:#f3f6fe; }
+ .evidence-number { position:absolute; right:7px; width:18px; height:18px; display:grid; place-items:center; border-radius:50%; background:#e0a800; color:#fff; padding:0; border:0; font:700 10px system-ui,sans-serif; }
+ button.evidence-number { pointer-events:auto; }
+ button.evidence-number:hover:not(:disabled) { background:#9e6b00; }
+ .selection-evidence .evidence-mark { background:#2b59c30a; border:1.5px solid #2b59c3; }
  .evidence-layer { position:absolute; z-index:1; inset:0; pointer-events:none; }
  .evidence-mark { position:absolute; background:#ffd66670; border-bottom:2px solid #e0a800; }
  .citation-links { position:absolute; z-index:2; inset:0; pointer-events:none; }
@@ -505,8 +984,10 @@
  .citation-card { z-index:5; position:absolute; right:12px; top:98px; width:min(380px, calc(100% - 24px)); max-height:calc(100% - 116px); overflow:auto; background:#fff; border:1px solid #e0e0e4; border-radius:14px; padding:12px; box-shadow:0 8px 28px #0003; }
  .metadata-panel { width:min(360px, calc(100% - 24px)); }
  .source-badge { display:inline-flex; padding:1px 6px; margin-inline-start:4px; border-radius:5px; color:#1f48a3; background:#e8eefc; font-size:11px; font-weight:600; }
- .primary-action { color:#fff; background:#2b59c3; }
- .primary-action:hover { color:#1f48a3; }
+ .citation-peek { inset:auto; left:var(--peek-left); top:var(--peek-top); max-height:calc(100% - var(--peek-top) - 12px); }
+ .peek-secondary { flex-wrap:wrap; margin-top:9px; }
+ .peek-secondary button { font:600 11px system-ui,sans-serif; color:#55555a; border:0; padding:4px 5px; }
+ @container reader (max-width:480px) { .citation-peek { left:8px; right:8px; top:auto; bottom:8px; width:auto; max-height:65%; } }
  .citation-card header { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
  .citation-card dl { display:grid; grid-template-columns:max-content minmax(0, 1fr); gap:8px 12px; margin-block:8px 12px; font-size:.8rem; }
  .citation-card dt { font-weight:600; }

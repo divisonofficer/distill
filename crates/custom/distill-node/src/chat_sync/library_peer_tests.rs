@@ -88,6 +88,52 @@ async fn paired_pull_requires_separate_consent_and_commits_only_once() {
     assert_eq!(papers.len(), 1);
     assert_eq!(la.detail(&papers[0].paper_id).unwrap().activities.len(), 1);
     assert_eq!(la.sync_status().unwrap().unwrap().frontiers[&bi.node_id], 1);
+    let memo = lb
+        .save_reader_note(crate::library::notes::Memo {
+            id: "c8acda18-5413-47e7-b911-dc35ed91561e".into(),
+            arxiv_id: "2401.12345".into(),
+            fingerprint: "0123456789abcdef".into(),
+            page: 2,
+            x: 2500,
+            y: 6600,
+            text: "Private by default".into(),
+            deleted: false,
+            revision: 0,
+            kind: Default::default(),
+            color: None,
+            rects: vec![],
+            points: vec![],
+            width: None,
+        })
+        .unwrap();
+    la.set_reader_note_sharing(true).unwrap();
+    a.pull_library_round(&la).await;
+    assert!(la.reader_notes("2401.12345").unwrap().is_empty());
+    lb.set_reader_note_sharing(true).unwrap();
+    a.pull_library_round(&la).await;
+    a.pull_library_round(&la).await;
+    let reopened = LibraryStore::open(temp.path().join("a-library")).unwrap();
+    let notes = reopened.reader_notes("2401.12345").unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].memo, memo);
+    assert!(!notes[0].editable);
+    assert!(la.save_reader_note(memo.clone()).is_err());
+    let edited = lb
+        .save_reader_note(crate::library::notes::Memo {
+            text: "Edited note".into(),
+            ..memo
+        })
+        .unwrap();
+    a.pull_library_round(&la).await;
+    assert_eq!(reopened.reader_notes("2401.12345").unwrap()[0].memo, edited);
+    lb.save_reader_note(crate::library::notes::Memo {
+        text: String::new(),
+        deleted: true,
+        ..edited
+    })
+    .unwrap();
+    a.pull_library_round(&la).await;
+    assert!(reopened.reader_notes("2401.12345").unwrap().is_empty());
     assert_eq!(
         owner_b
             .oneshot(configure(&ai.node_id, false))

@@ -8,12 +8,14 @@ const require = createRequire(new URL('../package.json', import.meta.url));
 const { createServer, build } = require('vite');
 const { svelte } = require('@sveltejs/vite-plugin-svelte');
 const root = new URL('..', import.meta.url).pathname;
-let vite, api, fixtures, bundle, paperContext, reader;
+let vite, api, fixtures, bundle, paperContext, reader, sharing, resources;
 before(async () => {
  vite = await createServer({ root, configFile: false, plugins: [svelte()], server: { middlewareMode: true }, appType: 'custom' });
  api = await vite.ssrLoadModule('/src/lib/library/client.ts');
  paperContext = await vite.ssrLoadModule('/src/lib/library/chat-paper-context.ts');
  reader = await vite.ssrLoadModule('/src/lib/library/chat-reader.ts');
+ resources = await vite.ssrLoadModule('/src/lib/library/chat-resources.ts');
+ sharing = await vite.ssrLoadModule('/src/lib/library/sharing.ts');
  fixtures = await vite.ssrLoadModule('/src/lib/library/fixture.ts');
  const temp = await mkdtemp(resolve(root, 'tests/.library-test-'));
  try {
@@ -24,6 +26,19 @@ before(async () => {
  } finally { await rm(temp, { recursive: true, force: true }); }
 });
 after(async () => { await vite?.close(); });
+
+test('library sharing codes require an existing paired peer and preserve other approvals', () => {
+ const [a,b,c] = ['a','b','c'].map(n => n.repeat(64));
+ const peers = sharing.sharingPeers({peers:[{nodeId:a,origin:'https://a.ts.net'},{nodeId:b,origin:'https://b.ts.net'}]});
+ const code = sharing.parseSharingCode(sharing.makeSharingCode('library-1', 42));
+ assert.deepEqual(code, {libraryId:'library-1',epoch:42});
+ assert.equal(sharing.parseSharingCode('postudio-library:library-1:0'), null);
+ assert.equal(sharing.parseSharingCode('https://outside.example'), null);
+ const status = {libraryId:'library-1',enabled:false,scope:'captures_only',approvedPeers:{[b]:2,[c]:7}};
+ assert.deepEqual(sharing.sharingUpdate(status, peers, a, code), {libraryId:'library-1',enabled:true,approvedPeers:{[a]:42,[b]:2}});
+ assert.equal(sharing.sharingUpdate(status, peers, c, code), null);
+ assert.equal(sharing.sharingUpdate(status, peers, a, {...code, libraryId:'other'}), null);
+});
 
 test('chat viewer persists only validated per-tab document and position on refresh', () => {
  const contents = new Map();
@@ -54,6 +69,75 @@ test('chat viewer persists only validated per-tab document and position on refre
  assert.equal(contents.size, 0);
 });
 
+test('paper tabs restore their positions and attachments do not clear the open papers', () => {
+ const a = {arxivId:'2511.04831',title:'Isaac Lab'}, b = {arxivId:'1707.06347',title:'PPO'};
+ let state;
+ const stop = reader.chatReader.subscribe(next => state = next);
+ reader.showChatPaper(a);
+ reader.trackChatPaper({arxivId:a.arxivId,pdfFingerprint:'12345678',page:4,zoom:1,scrollTop:20});
+ reader.showChatPaper(b);
+ reader.showChatResource({kind:'file',title:'test.txt',text:'private'});
+ assert.equal(state.tabs.length,2);
+ reader.showChatPaper(a);
+ assert.equal(state.resource,null);
+ assert.equal(state.location.page,4);
+ reader.closeChatPaper(a.arxivId);
+ assert.equal(state.paper.arxivId,b.arxivId);
+ reader.closeChatPaper(); stop();
+});
+
+test('same-work evidence reuses an open alias and falls back only on a matching version failure', () => {
+ const first = {arxivId:'1707.06347v2',title:'PPO'};
+ const second = {arxivId:'2611.05738',title:'OdorSpaces'};
+ const cite = {arxivId:'1707.06347',page:5,sha256:'a'.repeat(64),quote:null};
+ let state, evidence;
+ const stop = reader.chatReader.subscribe(v => state=v);
+ const stopEvidence = reader.readerEvidence.subscribe(v => evidence=v);
+ reader.showChatPaper(first);
+ reader.showChatPaper(second);
+ reader.showPageEvidence(cite,'answer-id',1);
+ assert.equal(state.paper.arxivId,first.arxivId);
+ assert.equal(state.tabs.length,2);
+ assert.equal(evidence.sourceArxivId,cite.arxivId);
+ reader.retryPageEvidenceSource(first.arxivId,'b'.repeat(64));
+ assert.equal(state.tabs.length,2);
+ reader.retryPageEvidenceSource(first.arxivId,cite.sha256);
+ assert.equal(state.paper.arxivId,cite.arxivId);
+ assert.equal(state.tabs.length,3);
+ for (const tab of state.tabs) reader.closeChatPaper(tab.paper.arxivId);
+ stopEvidence(); stop();
+});
+
+test('venue labels keep their source and never upgrade a search hit to an author statement', async () => {
+ const meta = await vite.ssrLoadModule('/src/lib/library/paper-metadata.ts');
+ const base = {journalRef:null, arxivDoi:null, search:{status:'none', candidates:[]}};
+ assert.deepEqual(meta.venueFromPublication({...base, journalRef:'Phys.Rev.D76'}), {label:'Phys.Rev.D76', source:'arXiv 저자 기재'});
+ assert.equal(meta.venueFromPublication({...base, search:{status:'matched', candidates:[{venue:'CVPR', year:2016}]}}).source, 'Crossref 제목·저자 일치');
+ assert.equal(meta.venueFromPublication({...base, search:{status:'multiple', candidates:[{venue:'A',year:1},{venue:'B',year:2}]}}).label, '게재 후보 2건');
+ assert.equal(meta.venueFromPublication(base).preprint, true);
+ assert.equal(meta.venueFromPublication({...base, search:{status:'unavailable', candidates:[]}}), null);
+ assert.equal(meta.authorLine(['Schulman, John','Wolski, Filip']), 'Schulman 외 1명');
+ const calls = [];
+ const fake = async url => { calls.push(url); return new Response(JSON.stringify({papers:{'1707.06347':{title:'PPO',authors:['Schulman, John'],submittedDate:'2017/07/20',doi:null,journalRef:null}, '0704.0001':{title:''}}, pending:[]})); };
+ await meta.ensurePaperMetadata(['1707.06347','1707.06347','not-an-id'], fake);
+ let state; const stop = meta.paperMeta.subscribe(v => state = v);
+ assert.equal(state['1707.06347'].title, 'PPO');
+ assert.equal(state['0704.0001'], undefined);
+ assert.equal(calls.length, 1);
+ stop();
+});
+
+test('resources distinguish real attachments, paper receipts and allowlisted figures', () => {
+ const paper = {arxivId:'1707.06347',title:'PPO'};
+ const items = resources.chatResources([
+  {messageId:'u',role:'user',text:'',textFiles:[{name:'test.txt',text:'file'},paperContext.chatPaperAttachment(paper,null)]},
+  {messageId:'a',role:'assistant',textFiles:[],text:'![arXiv 원문 그림 1](https://arxiv.org/html/1707.06347v1/x.png)\n\n![arXiv 원문 그림 2](https://bad.example/x.png)\n\n```md\n![arXiv 원문 그림 3](https://arxiv.org/html/1707.06347v1/y.png)\n```\n\n---\n\n**alphaXiv 논문 검색: 결과 1건**\n- [Isaac Lab](<https://alphaxiv.org/overview/2511.04831>)'},
+ ]);
+ assert.deepEqual(items.papers.map(x => x.title),['Isaac Lab','PPO']);
+ assert.deepEqual(items.images.map(x => x.title),['arXiv 원문 그림 1']);
+ assert.deepEqual(items.files.map(x => x.title),['test.txt']);
+});
+
 test('viewer context includes the current arXiv ID and only matching selected text', () => {
  const paper = { arxivId: '2511.04831', title: 'Isaac Lab' };
  const selected = { arxivId: paper.arxivId, page: 4, pdfFingerprint: '0123456789abcdef', text: 'This experiment uses a real robot.' };
@@ -63,6 +147,17 @@ test('viewer context includes the current arXiv ID and only matching selected te
  assert.deepEqual(paperContext.selectedPaperEvidence([context]), { ...paper, page: 4, fingerprint: selected.pdfFingerprint, quote: selected.text });
  assert.deepEqual(paperContext.splitPaperEvidence('답변\n[[POSTUDIO_PDF_EVIDENCE_1]]\n다음 문장'), {body:'답변\n다음 문장', used:true});
  assert.equal(paperContext.selectedPaperEvidence([{...context, name:'unrelated.txt'}]), null);
+ const ordinary = {name:context.name,text:'ordinary user-uploaded file'};
+ const legacy = paperContext.chatPaperAttachment(paper, {...selected,pdfFingerprint:null});
+ const metadata = paperContext.chatPaperAttachment(paper,null);
+ const previews = paperContext.splitChatAttachments([ordinary,context,legacy,metadata]);
+ assert.deepEqual(previews.attachments,[ordinary]);
+ assert.deepEqual(previews.papers.map(p => [p.page, !!p.evidence]), [[4,true],[4,false],[null,false]]);
+ assert.equal(previews.papers[0].quote, selected.text);
+ const marker = (quote, arxivId = paper.arxivId) => `[[POSTUDIO_BODY_EVIDENCE_V1 ${JSON.stringify({arxivId,title:paper.title,quote})}]]`;
+ const q1 = 'This experiment uses a real robot.';
+ const q2 = 'A second experiment evaluates more than one simulation policy.';
+ assert.deepEqual(paperContext.splitBodyEvidence(['Answer',marker(q1),marker(q2),marker(q1),marker(q2,'javascript:invalid')].join('\n')), {body:'Answer',quotes:[{...paper,quote:q1},{...paper,quote:q2}]});
  assert.match(context.text, /does not provide the full PDF/);
  assert.doesNotMatch(paperContext.chatPaperAttachment(paper, { ...selected, arxivId: '1706.03762' }).text, /real robot/);
  assert.doesNotMatch(paperContext.chatPaperAttachment(paper, null).text, /PDF page 4/);
@@ -241,4 +336,16 @@ test('stale list/detail responses cannot replace newer user choices', async () =
   assert.match(view.document.querySelector('.detail').textContent, /A synthetic saved reference/);
   assert.doesNotMatch(view.document.querySelector('.detail').textContent, /Attention Is All/);
  } finally { await view.close(); }
+});
+
+test('reference question appends to the current chat draft once and never sends', async () => {
+ const mod = await vite.ssrLoadModule('/src/lib/library/reference-chat-draft.ts');
+ const chats = await vite.ssrLoadModule('/src/lib/chats.ts');
+ const draft = {kind:'reference_search_draft', query:'', requiresExplicitSend:true, citation:{title:'Probabilistic robotics', authors:['Sebastian Thrun'], year:'2002', doi:'10.1145/504729.504754'}};
+ chats.setChatDraft('chat-ref', '기존 메모');
+ assert.equal(mod.continueReferenceInChat('chat-ref', draft), 'prepared');
+ assert.equal(mod.continueReferenceInChat('chat-ref', draft), 'prepared');
+ const text = chats.getChatDraft('chat-ref');
+ assert.ok(text.startsWith('기존 메모\n\n참고문헌 「Probabilistic robotics」(Sebastian Thrun · 2002 · DOI 10.1145/504729.504754)'));
+ assert.equal(text.split('참고문헌 「').length, 2);
 });
