@@ -24,6 +24,7 @@ mod library_pdf;
 mod chat_images;
 mod library_upload;
 mod projects;
+mod project_notes;
 mod project_tickets;
 mod project_tools;
 mod projects_db;

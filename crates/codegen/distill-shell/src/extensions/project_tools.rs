@@ -6,7 +6,7 @@
 use distill_sampling_types::ToolSpec;
 use serde_json::json;
 
-pub(super) const NAMES: [&str; 5] = ["project_overview", "project_search", "project_evidence", "ticket_get", "calendar_list"];
+pub(super) const NAMES: [&str; 7] = ["project_overview", "project_search", "project_evidence", "ticket_get", "calendar_list", "note_search", "note_get"];
 
 pub(super) fn label(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -15,6 +15,8 @@ pub(super) fn label(name: &str) -> Option<&'static str> {
         "project_evidence" => "프로젝트 근거 읽기",
         "ticket_get" => "티켓 읽기",
         "calendar_list" => "일정 읽기",
+        "note_search" => "프로젝트 노트 검색",
+        "note_get" => "프로젝트 노트 읽기",
         _ => return None,
     })
 }
@@ -49,6 +51,19 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             name: "ticket_get".into(),
             description: Some("Read one ticket: title, kind, status, due date, sprint, description, checklist, its linked evidence (quotes with paper and page), linked chats and recent activity. Accepts an id like T-5. Read-only.".into()),
             parameters: json!({"type":"object","additionalProperties":false,"required":["ticketId"],"properties":{"ticketId":{"type":"string","maxLength":16},"projectId":project_id}}),
+        },
+        ToolSpec {
+            name: "note_search".into(),
+            description: Some("Search the project's notes: ideas, open questions, recorded decisions (with their reasons) and pinned memory. Filter by kind or status, or search by words in the title and text. Use it when the owner asks why something was decided, what ideas exist, or what is still open. Cite results by id, like “결정 N-4 (12/10)”. Read-only.".into()),
+            parameters: json!({"type":"object","additionalProperties":false,"properties":{
+                "query":{"type":"string","maxLength":200},"kind":{"type":"string","enum":["idea","question","decision","memory"]},
+                "status":{"type":"string","maxLength":16},"limit":{"type":"integer","minimum":1,"maximum":12,"default":8},"projectId":project_id
+            }}),
+        },
+        ToolSpec {
+            name: "note_get".into(),
+            description: Some("Read one note in full with what it links to (evidence quotes, tickets with their status, claims, other notes). Accepts an id like N-4. Read-only.".into()),
+            parameters: json!({"type":"object","additionalProperties":false,"required":["noteId"],"properties":{"noteId":{"type":"string","maxLength":16},"projectId":project_id}}),
         },
         ToolSpec {
             name: "calendar_list".into(),

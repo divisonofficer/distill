@@ -6,6 +6,7 @@
 //! Everything returned is the owner's own data but still untrusted text for the model: strings are
 //! bounded, control characters become spaces, and `[[`/`]]` are broken up so stored text cannot forge
 //! the page-link or project-proposal markers.
+use crate::project_notes;
 use crate::project_tickets::{self, Ticket};
 use crate::projects_db;
 use rusqlite::{Connection, OptionalExtension as _, params};
@@ -13,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
 
-const TOOLS: [&str; 5] = ["project_overview", "project_search", "project_evidence", "ticket_get", "calendar_list"];
+const TOOLS: [&str; 7] = ["project_overview", "project_search", "project_evidence", "ticket_get", "calendar_list", "note_search", "note_get"];
 
 pub(crate) fn handles(name: &str) -> bool {
     TOOLS.contains(&name)
@@ -47,6 +48,23 @@ struct EvidenceArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TicketArgs {
     ticket_id: String,
+    project_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NoteSearch {
+    query: Option<String>,
+    kind: Option<String>,
+    status: Option<String>,
+    limit: Option<usize>,
+    project_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NoteArgs {
+    note_id: String,
     project_id: Option<String>,
 }
 
@@ -191,6 +209,12 @@ fn overview(conn: &Connection, chat_id: &str, args: Overview) -> Value {
         })
         .unwrap_or_default();
     let bound = bound_ticket.and_then(|seq| all.iter().find(|t| t.seq == seq)).map(|t| ticket_json(t, true));
+    let project_notes = project_notes::notes(conn, &project, None).unwrap_or_default();
+    let mut note_counts = json!({"idea": 0, "question": 0, "decision": 0, "memory": 0});
+    for n in &project_notes {
+        note_counts[n.kind.as_str()] = json!(note_counts[n.kind.as_str()].as_i64().unwrap_or(0) + 1);
+    }
+    let memory: Vec<Value> = project_notes.iter().filter(|n| n.kind == "memory").take(10).map(|n| json!({"id": n.id, "title": s(&n.title, 120), "body": s(&n.body, 500)})).collect();
     json!({
         "project": {"id": project, "name": s(&name, 120), "question": s(&question, 500), "status": status},
         "today": today, "claims": claims, "evidence": {"total": evidence_total, "unsorted": unsorted},
@@ -198,6 +222,7 @@ fn overview(conn: &Connection, chat_id: &str, args: Overview) -> Value {
         "currentSprint": current_json, "upcomingDeadlines": deadlines,
         "recentActivity": project_tickets::activity(conn, &project, None, 8).unwrap_or_default(),
         "boundTicket": bound, "otherProjects": others,
+        "notes": {"counts": note_counts, "memory": memory},
     })
 }
 
@@ -296,6 +321,82 @@ fn ticket_get(conn: &Connection, chat_id: &str, args: TicketArgs) -> Value {
     json!({"projectId": project, "ticket": ticket_json(&ticket, true), "chats": ticket.chat_ids, "evidence": evidence, "recentActivity": activity})
 }
 
+fn note_brief(n: &project_notes::Note, needle: Option<&str>) -> Value {
+    let body = n.body.to_lowercase();
+    let at = needle.and_then(|w| body.find(w)).map(|byte| body[..byte].chars().count().saturating_sub(40)).unwrap_or(0);
+    json!({
+        "id": n.id, "kind": n.kind, "title": s(&n.title, 160), "status": n.status, "date": n.date, "ticketId": n.ticket_id,
+        "snippet": s(&n.body.chars().skip(at).collect::<String>(), 240),
+        "links": n.links.iter().take(10).map(|l| json!({"kind": l.kind, "ref": l.reference})).collect::<Vec<_>>(),
+    })
+}
+
+fn note_search(conn: &Connection, chat_id: &str, args: NoteSearch) -> Value {
+    let (project, _) = match resolve(conn, chat_id, args.project_id.as_deref()) {
+        Ok(found) => found,
+        Err(e) => return e,
+    };
+    if let Some(kind) = &args.kind
+        && !project_notes::KINDS.contains(&kind.as_str())
+    {
+        return fail("invalid_kind", "kind is idea, question, decision or memory.");
+    }
+    let needle = args.query.as_deref().map(str::trim).filter(|q| !q.is_empty()).map(str::to_lowercase);
+    if needle.as_ref().is_some_and(|q| q.chars().count() > 200) {
+        return fail("invalid_query", "Give at most 200 characters.");
+    }
+    let limit = args.limit.unwrap_or(8).clamp(1, 12);
+    let mut list: Vec<project_notes::Note> = project_notes::notes(conn, &project, None).unwrap_or_default();
+    list.retain(|n| {
+        args.kind.as_deref().is_none_or(|k| n.kind == k)
+            && args.status.as_deref().is_none_or(|st| n.status == st)
+            && needle.as_ref().is_none_or(|w| n.title.to_lowercase().contains(w.as_str()) || n.body.to_lowercase().contains(w.as_str()))
+    });
+    let total = list.len();
+    let items: Vec<Value> = list.iter().take(limit).map(|n| note_brief(n, needle.as_deref())).collect();
+    json!({"projectId": project, "total": total, "notes": items})
+}
+
+fn note_get(conn: &Connection, chat_id: &str, args: NoteArgs) -> Value {
+    let (project, _) = match resolve(conn, chat_id, args.project_id.as_deref()) {
+        Ok(found) => found,
+        Err(e) => return e,
+    };
+    let Some(seq) = project_notes::parse_note_ref(&args.note_id) else {
+        return fail("invalid_note", "Use an id like N-4.");
+    };
+    let Some(note) = project_notes::notes(conn, &project, Some(seq)).ok().and_then(|mut n| n.pop()) else {
+        return fail("note_not_found", "No note has this id in the project. Use note_search to find ids.");
+    };
+    let mut resolved = Vec::new();
+    for link in note.links.iter().take(20) {
+        let item = match link.kind.as_str() {
+            "evidence" => evidence_rows(conn, &project, Some(std::slice::from_ref(&link.reference)), None, 1).pop(),
+            "ticket" => project_tickets::parse_ticket_ref(&link.reference)
+                .and_then(|n| project_tickets::tickets(conn, &project, Some(n)).ok())
+                .and_then(|mut t| t.pop())
+                .map(|t| json!({"id": t.id, "title": s(&t.title, 160), "status": t.status, "due": t.due})),
+            "claim" => conn
+                .query_row("SELECT title FROM claim WHERE id = ?1 AND project_id = ?2", params![link.reference, project], |r| r.get::<_, String>(0))
+                .optional()
+                .ok()
+                .flatten()
+                .map(|t| json!({"id": link.reference, "title": s(&t, 200)})),
+            "note" => project_notes::parse_note_ref(&link.reference)
+                .and_then(|n| project_notes::notes(conn, &project, Some(n)).ok())
+                .and_then(|mut n| n.pop())
+                .map(|n| json!({"id": n.id, "kind": n.kind, "title": s(&n.title, 160)})),
+            _ => Some(json!({"id": link.reference})),
+        };
+        resolved.push(json!({"kind": link.kind, "target": item}));
+    }
+    json!({
+        "projectId": project,
+        "note": {"id": note.id, "kind": note.kind, "title": s(&note.title, 200), "body": s(&note.body, 6000), "status": note.status, "date": note.date, "ticketId": note.ticket_id, "updatedAt": note.updated_at},
+        "links": resolved,
+    })
+}
+
 fn calendar_list(conn: &Connection, chat_id: &str, args: CalendarArgs) -> Value {
     let (project, _) = match resolve(conn, chat_id, args.project_id.as_deref()) {
         Ok(found) => found,
@@ -343,6 +444,8 @@ pub(crate) fn execute(dir: Option<&Path>, chat_id: &str, name: &str, arguments: 
         "project_evidence" => serde_json::from_str(arguments).map(|a| evidence_list(&conn, chat_id, a)),
         "ticket_get" => serde_json::from_str(arguments).map(|a| ticket_get(&conn, chat_id, a)),
         "calendar_list" => serde_json::from_str(arguments).map(|a| calendar_list(&conn, chat_id, a)),
+        "note_search" => serde_json::from_str(arguments).map(|a| note_search(&conn, chat_id, a)),
+        "note_get" => serde_json::from_str(arguments).map(|a| note_get(&conn, chat_id, a)),
         _ => return fail("unknown_tool", "Not a project tool."),
     };
     let value = value.unwrap_or_else(|_| parse_failed());
@@ -428,6 +531,34 @@ mod tests {
         }
         assert_eq!(execute(None, "x-chat-00001", "project_overview", "{}")["error"], "projects_unavailable");
         assert_eq!(execute(Some(dir.path()), "x-chat-00001", "ticket_get", &"x".repeat(5000))["error"], "arguments_too_large");
+    }
+
+    #[test]
+    fn notes_are_searchable_and_readable_with_their_links() {
+        let (dir, id) = seeded();
+        let db = projects_db::Db::open(dir.path()).unwrap();
+        db.run(|c| {
+            c.execute("UPDATE project SET next_note = 4 WHERE id = ?1", [&id])?;
+            c.execute("INSERT INTO note(id,project_id,seq,kind,title,body,status,pinned,date,created_at,updated_at) VALUES ('n1',?1,1,'decision','외부 카메라를 기본으로','이유: 손이 가리는 면을 보완 [[POSTUDIO_PAGE_CITE x]]','recorded',0,'2026-12-10',1,1)", [&id])?;
+            c.execute("INSERT INTO note(id,project_id,seq,kind,title,body,status,pinned,created_at,updated_at) VALUES ('n2',?1,2,'memory','셋업','Piper 팔 + 손목 F/T','current',1,1,2)", [&id])?;
+            c.execute("INSERT INTO note(id,project_id,seq,kind,title,body,status,pinned,created_at,updated_at) VALUES ('n3',?1,3,'idea','그림자 보정','파지 도구가 만든 그림자','seed',0,1,3)", [&id])?;
+            c.execute("INSERT INTO note_link(note_id,kind,ref) VALUES ('n3','ticket','T-5')", [])?;
+            c.execute("INSERT INTO note_link(note_id,kind,ref) VALUES ('n3','evidence',?1)", [&"e".repeat(32)])
+        })
+        .unwrap();
+        let found = execute(Some(dir.path()), "x-chat-00001", "note_search", r#"{"query":"카메라"}"#);
+        assert_eq!(found["notes"][0]["id"], "N-1");
+        assert!(!found.to_string().contains("[[POSTUDIO"), "{found}");
+        assert_eq!(execute(Some(dir.path()), "x-chat-00001", "note_search", r#"{"kind":"memory"}"#)["total"], 1);
+        let got = execute(Some(dir.path()), "x-chat-00001", "note_get", r#"{"noteId":"n-3"}"#);
+        assert_eq!(got["links"][0]["target"]["status"], "doing");
+        assert_eq!(got["links"][1]["target"]["page"], 3);
+        let overview = execute(Some(dir.path()), "x-chat-00001", "project_overview", "{}");
+        assert_eq!(overview["notes"]["counts"]["decision"], 1);
+        assert_eq!(overview["notes"]["memory"][0]["title"], "셋업");
+        for (name, args, code) in [("note_get", r#"{"noteId":"N-99"}"#, "note_not_found"), ("note_get", r#"{"noteId":"x"}"#, "invalid_note"), ("note_search", r#"{"kind":"todo"}"#, "invalid_kind")] {
+            assert_eq!(execute(Some(dir.path()), "x-chat-00001", name, args)["error"], code);
+        }
     }
 
     #[test]

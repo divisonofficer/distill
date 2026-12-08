@@ -3,6 +3,7 @@
 // runs `applyProposal` against the owner-guarded project API.
 import type { Claim, EvidenceInput, Evidence, Project, ProjectSummary } from './projects';
 import { KINDS, STATUSES, STATUS_LABEL, ticketsApi, type TicketKind, type TicketStatus } from './project-tickets';
+import { NOTE_KINDS, NOTE_STATUSES, notesApi, type NoteKind, type NoteLink } from './project-notes';
 
 /** Quotes and pages are evidence items (건); a bare paper is a paper (편). */
 export function proposalUnit(papers: { page?: number; quote?: string }[]): { noun: string; counter: string } {
@@ -15,8 +16,11 @@ export type Proposal =
 	| { op: 'remove_evidence'; project: string; evidence: string[] }
 	| { op: 'create_ticket'; project: string; title: string; kind?: TicketKind; status?: TicketStatus; due?: string; claim?: string; body?: string; checklist?: string[]; evidence?: string[] }
 	| { op: 'update_ticket'; project: string; ticket: string; title?: string; kind?: TicketKind; due?: string; body?: string }
-	| { op: 'move_ticket'; project: string; ticket: string; status: TicketStatus };
+	| { op: 'move_ticket'; project: string; ticket: string; status: TicketStatus }
+	| { op: 'create_note'; project: string; kind: NoteKind; title: string; body?: string; status?: string; links?: NoteLink[] }
+	| { op: 'update_note'; project: string; note: string; title?: string; body?: string; status?: string };
 export const isTicketOp = (proposal: Proposal): proposal is Extract<Proposal, { op: 'create_ticket' | 'update_ticket' | 'move_ticket' }> => proposal.op.endsWith('_ticket');
+export const isNoteOp = (proposal: Proposal): proposal is Extract<Proposal, { op: 'create_note' | 'update_note' }> => proposal.op.endsWith('_note');
 
 const RECEIPT = '[[POSTUDIO_PROJECT_PROPOSAL_V1 ';
 const hex32 = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
@@ -65,6 +69,14 @@ export function readProposal(value: unknown): Proposal | null {
 		};
 	}
 	if (p.op === 'move_ticket' && hex32(p.project) && ticketRef(p.ticket) && oneOf(STATUSES, p.status)) return { op: 'move_ticket', project: p.project, ticket: p.ticket, status: p.status };
+	if (p.op === 'create_note' && hex32(p.project) && oneOf(NOTE_KINDS, p.kind) && text(p.title, 200)) {
+		const status = typeof p.status === 'string' && (NOTE_STATUSES[p.kind as NoteKind] as readonly string[]).includes(p.status) ? p.status : undefined;
+		const links = Array.isArray(p.links) && p.links.length <= 10 ? p.links.filter((l: any) => (l?.kind === 'evidence' || l?.kind === 'claim' ? hex32(l.ref) : l?.kind === 'ticket' ? ticketRef(l.ref) : l?.kind === 'note' ? /^N-[1-9]\d{0,8}$/.test(l.ref) : false)).map((l: any) => ({ kind: l.kind, ref: l.ref })) : [];
+		return { op: 'create_note', project: p.project, kind: p.kind, title: String(p.title).trim(), ...(text(p.body, 6000) ? { body: String(p.body).trim() } : {}), ...(status ? { status } : {}), ...(links.length ? { links } : {}) };
+	}
+	if (p.op === 'update_note' && hex32(p.project) && typeof p.note === 'string' && /^N-[1-9]\d{0,8}$/.test(p.note) && (p.title !== undefined || p.body !== undefined || p.status !== undefined)) {
+		return { op: 'update_note', project: p.project, note: p.note, ...(text(p.title, 200) ? { title: String(p.title).trim() } : {}), ...(text(p.body, 6000) ? { body: String(p.body).trim() } : {}), ...(typeof p.status === 'string' && /^[a-z]{1,16}$/.test(p.status) ? { status: p.status } : {}) };
+	}
 	if (p.op === 'move_evidence' && hex32(p.project) && ids(p.evidence)) return { op: 'move_evidence', project: p.project, evidence: p.evidence, claim: text(p.claim, 200) ? String(p.claim).trim() : null };
 	if (p.op === 'remove_evidence' && hex32(p.project) && ids(p.evidence)) return { op: 'remove_evidence', project: p.project, evidence: p.evidence };
 	return null;
@@ -96,8 +108,8 @@ export interface ProposalApi {
 	patchEvidence(id: string, evidenceId: string, patch: { claimId?: string | null }): Promise<Evidence>;
 	removeEvidence(id: string, evidenceId: string): Promise<void>;
 }
-export type ApplyContext = { tickets?: Pick<typeof ticketsApi, 'create' | 'patch' | 'move'>; api: ProposalApi; fetchTitle: (arxivId: string) => Promise<string | null>; chatId?: string; messageId?: string };
-export type ApplyResult = { projectId: string; summary: string; ticketId?: string };
+export type ApplyContext = { tickets?: Pick<typeof ticketsApi, 'create' | 'patch' | 'move'>; notes?: Pick<typeof notesApi, 'create' | 'patch'>; api: ProposalApi; fetchTitle: (arxivId: string) => Promise<string | null>; chatId?: string; messageId?: string };
+export type ApplyResult = { projectId: string; summary: string; ticketId?: string; noteId?: string };
 
 async function claimId(api: ProposalApi, project: Project, title: string | null | undefined): Promise<string | null> {
 	if (!title) return null;
@@ -132,6 +144,7 @@ export async function applyProposal(proposal: Proposal, ctx: ApplyContext): Prom
 		return { projectId: project.id, summary: `“${project.name}”에 ${unit.noun} ${added}${unit.counter}을 담았어요${existing ? ` · ${existing}${unit.counter}은 이미 있었어요` : ''}` };
 	}
 	if (isTicketOp(proposal)) return applyTicketProposal(proposal, ctx);
+	if (isNoteOp(proposal)) return applyNoteProposal(proposal, ctx);
 	const project = await api.get(proposal.project);
 	const known = new Set(project.evidence.map((e) => e.id));
 	const missing = proposal.evidence.filter((id) => !known.has(id));
@@ -168,4 +181,19 @@ async function applyTicketProposal(proposal: Extract<Proposal, { op: 'create_tic
 	});
 	if (proposal.checklist?.length) await tickets.patch(proposal.project, made.id, { checklist: proposal.checklist.map((text) => ({ text, done: false })) });
 	return { projectId: proposal.project, ticketId: made.id, summary: `${made.id} “${made.title}” 티켓을 만들었어요` };
+}
+
+async function applyNoteProposal(proposal: Extract<Proposal, { op: 'create_note' | 'update_note' }>, ctx: ApplyContext): Promise<ApplyResult> {
+	const notes = ctx.notes ?? notesApi;
+	if (proposal.op === 'update_note') {
+		const saved = await notes.patch(proposal.project, proposal.note, {
+			...(proposal.title ? { title: proposal.title } : {}), ...(proposal.body !== undefined ? { body: proposal.body } : {}), ...(proposal.status ? { status: proposal.status } : {})
+		});
+		return { projectId: proposal.project, noteId: saved.id, summary: `${saved.id} “${saved.title}” 노트를 고쳤어요` };
+	}
+	// Links to evidence and claims that no longer exist are dropped instead of failing the whole note.
+	const project = await ctx.api.get(proposal.project);
+	const links = (proposal.links ?? []).filter((link) => (link.kind === 'evidence' ? project.evidence.some((e) => e.id === link.ref) : link.kind === 'claim' ? project.claims.some((c) => c.id === link.ref) : true));
+	const made = await notes.create(proposal.project, { kind: proposal.kind, title: proposal.title, ...(proposal.body ? { body: proposal.body } : {}), ...(proposal.status ? { status: proposal.status } : {}), ...(links.length ? { links } : {}) });
+	return { projectId: proposal.project, noteId: made.id, summary: `${made.id} “${made.title}”을(를) ${({ idea: '아이디어', question: '질문', decision: '결정', memory: '메모리' } as const)[proposal.kind]}로 남겼어요` };
 }

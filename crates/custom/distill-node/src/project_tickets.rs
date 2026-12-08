@@ -181,7 +181,7 @@ pub(crate) fn tz_offset_minutes(tz: &str) -> Option<i32> {
     }
 }
 
-fn clean(value: &str, max: usize) -> Option<String> {
+pub(crate) fn clean(value: &str, max: usize) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty() && trimmed.chars().count() <= max && !trimmed.chars().any(|c| c.is_control() && c != '\n' && c != '\t')).then(|| trimmed.to_owned())
 }
@@ -192,15 +192,15 @@ pub(crate) fn parse_ticket_ref(value: &str) -> Option<i64> {
     (digits.len() <= 9 && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| digits.parse().ok()).flatten().filter(|n| *n > 0)
 }
 
-fn valid_project_id(id: &str) -> bool {
+pub(crate) fn valid_project_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     crate::projects::new_id_public().unwrap_or_default()
 }
 
@@ -398,9 +398,9 @@ fn respond(e: E) -> Response {
     }
 }
 
-type R<T> = Result<T, E>;
+pub(crate) type R<T> = Result<T, E>;
 
-async fn exec<T: Serialize + Send + 'static>(db: &Arc<Db>, ok: StatusCode, f: impl FnOnce(&mut Connection) -> R<T> + Send + 'static) -> Response {
+pub(crate) async fn exec<T: Serialize + Send + 'static>(db: &Arc<Db>, ok: StatusCode, f: impl FnOnce(&mut Connection) -> R<T> + Send + 'static) -> Response {
     let db = db.clone();
     match tokio::task::spawn_blocking(move || db.run(|conn| Ok(f(conn)))).await {
         Ok(Ok(Ok(value))) => (ok, Json(value)).into_response(),
@@ -409,7 +409,7 @@ async fn exec<T: Serialize + Send + 'static>(db: &Arc<Db>, ok: StatusCode, f: im
     }
 }
 
-async fn exec_empty(db: &Arc<Db>, f: impl FnOnce(&mut Connection) -> R<()> + Send + 'static) -> Response {
+pub(crate) async fn exec_empty(db: &Arc<Db>, f: impl FnOnce(&mut Connection) -> R<()> + Send + 'static) -> Response {
     let db = db.clone();
     match tokio::task::spawn_blocking(move || db.run(|conn| Ok(f(conn)))).await {
         Ok(Ok(Ok(()))) => StatusCode::NO_CONTENT.into_response(),
@@ -420,11 +420,11 @@ async fn exec_empty(db: &Arc<Db>, f: impl FnOnce(&mut Connection) -> R<()> + Sen
 
 // ---- storage ------------------------------------------------------------------------------
 
-fn project_exists(conn: &Connection, project: &str) -> R<()> {
+pub(crate) fn project_exists(conn: &Connection, project: &str) -> R<()> {
     conn.query_row("SELECT 1 FROM project WHERE id = ?1", [project], |_| Ok(())).optional()?.ok_or(E::NotFound("project_not_found"))
 }
 
-fn log(conn: &Connection, project: &str, seq: Option<i64>, kind: &str, detail: &str) -> R<()> {
+pub(crate) fn log(conn: &Connection, project: &str, seq: Option<i64>, kind: &str, detail: &str) -> R<()> {
     conn.execute(
         "INSERT INTO activity(project_id,ticket_seq,kind,detail,at) VALUES (?1,?2,?3,?4,?5)",
         params![project, seq, kind, detail.chars().take(300).collect::<String>(), now_ms()],
@@ -539,6 +539,11 @@ fn place(conn: &Connection, project: &str, status: &str, without: Option<i64>, b
         (col.last().map(|(_, r)| r.as_str()), None)
     };
     Ok(rank_between(lo, hi))
+}
+
+/// A ticket made from a note: title, description and the evidence the note points at.
+pub(crate) fn create_from_note(conn: &mut Connection, project: &str, title: String, body: String, kind: Option<String>, evidence_ids: Vec<String>) -> R<Ticket> {
+    create_ticket(conn, project, CreateTicket { title, kind, status: None, due: None, sprint_id: None, claim_id: None, body: Some(body), evidence_ids, after_id: None })
 }
 
 fn create_ticket(conn: &mut Connection, project: &str, input: CreateTicket) -> R<Ticket> {

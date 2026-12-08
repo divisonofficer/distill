@@ -70,6 +70,21 @@ const MIGRATIONS: &[&str] = &[
         ticket_seq INTEGER, kind TEXT NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL
      );
      CREATE INDEX activity_recent ON activity(project_id, id DESC);",
+    // 3: project notes (ideas, questions, decisions, pinned memory).
+    "ALTER TABLE project ADD COLUMN next_note INTEGER NOT NULL DEFAULT 1;
+     CREATE TABLE note (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('idea','question','decision','memory')),
+        title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,
+        ticket_seq INTEGER, date TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1, UNIQUE (project_id, seq)
+     );
+     CREATE INDEX note_project ON note(project_id, kind, updated_at DESC);
+     CREATE TABLE note_link (
+        note_id TEXT NOT NULL REFERENCES note(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('claim','evidence','ticket','chat','note')),
+        ref TEXT NOT NULL, PRIMARY KEY (note_id, kind, ref)
+     );",
 ];
 
 pub struct Db {

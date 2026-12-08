@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import NotesPanel from '$lib/components/projects/NotesPanel.svelte';
 	import ProjectCalendar from '$lib/components/projects/ProjectCalendar.svelte';
 	import SprintBar from '$lib/components/projects/SprintBar.svelte';
 	import TicketBoard from '$lib/components/projects/TicketBoard.svelte';
@@ -11,7 +12,7 @@
 
 	const id = $derived(page.params.id ?? '');
 	let project = $state.raw<Project | null>(null), loading = $state(true), error = $state('');
-	const TABS = ['overview', 'evidence', 'tickets', 'calendar'] as const;
+	const TABS = ['overview', 'evidence', 'notes', 'tickets', 'calendar'] as const;
 	type Tab = (typeof TABS)[number];
 	const urlTab = page.url.searchParams.get('tab');
 	let tab = $state<Tab>(TABS.find((t) => t === urlTab) ?? (page.url.searchParams.get('ticket') ? 'tickets' : 'evidence')), view = $state<'claim' | 'paper' | 'none'>('claim'), search = $state('');
@@ -163,6 +164,7 @@
 			<div role="tablist" class="flex gap-0.5 overflow-x-auto">
 				<button type="button" role="tab" aria-selected={tab === 'overview'} class={['h-10 shrink-0 px-3 text-[13.5px] font-semibold', tab === 'overview' ? 'text-neutral-900 shadow-[inset_0_-2px_0_#1a1a1c] dark:text-white dark:shadow-[inset_0_-2px_0_#fff]' : 'text-neutral-500']} onclick={() => setTab('overview')}>개요</button>
 				<button type="button" role="tab" aria-selected={tab === 'evidence'} class={['h-10 shrink-0 px-3 text-[13.5px] font-semibold', tab === 'evidence' ? 'text-neutral-900 shadow-[inset_0_-2px_0_#1a1a1c] dark:text-white dark:shadow-[inset_0_-2px_0_#fff]' : 'text-neutral-500']} onclick={() => setTab('evidence')}>근거 <small class="ml-1 rounded-full bg-neutral-100 px-1.5 text-[11px] dark:bg-neutral-800">{project.evidence.length}</small></button>
+				<button type="button" role="tab" aria-selected={tab === 'notes'} class={['h-10 shrink-0 px-3 text-[13.5px] font-semibold', tab === 'notes' ? 'text-neutral-900 shadow-[inset_0_-2px_0_#1a1a1c] dark:text-white dark:shadow-[inset_0_-2px_0_#fff]' : 'text-neutral-500']} onclick={() => setTab('notes')}>노트</button>
 				<button type="button" role="tab" aria-selected={tab === 'tickets'} class={['h-10 shrink-0 px-3 text-[13.5px] font-semibold', tab === 'tickets' ? 'text-neutral-900 shadow-[inset_0_-2px_0_#1a1a1c] dark:text-white dark:shadow-[inset_0_-2px_0_#fff]' : 'text-neutral-500']} onclick={() => setTab('tickets')}>티켓 <small class="ml-0.5 rounded-full bg-neutral-100 px-1.5 text-[11px] text-neutral-500">{tickets.length}</small></button>
 				<button type="button" role="tab" aria-selected={tab === 'calendar'} class={['h-10 shrink-0 px-3 text-[13.5px] font-semibold', tab === 'calendar' ? 'text-neutral-900 shadow-[inset_0_-2px_0_#1a1a1c] dark:text-white dark:shadow-[inset_0_-2px_0_#fff]' : 'text-neutral-500']} onclick={() => setTab('calendar')}>일정</button>
 				{#each ['원고', '실험'] as soon (soon)}<button type="button" role="tab" disabled aria-selected="false" title="준비 중" class="h-10 shrink-0 px-3 text-[13.5px] font-semibold text-neutral-300 dark:text-neutral-600">{soon} <small class="text-[10.5px] font-semibold">준비 중</small></button>{/each}
@@ -199,6 +201,8 @@
 						{:else}<p class="text-sm text-neutral-500">아직 활동이 없어요.</p>{/each}
 					</section>
 				</div>
+			{:else if tab === 'notes'}
+				<NotesPanel {project} {tickets} onticket={(ticketId) => go({ tab: 'tickets', ticket: ticketId })} ontickets={loadSchedule} />
 			{:else if tab === 'tickets'}
 				{#if scheduleError}<p role="alert" class="mb-3 text-sm text-red-700">{scheduleError}</p>{/if}
 				<div class="mb-3"><SprintBar projectId={project.id} {tickets} {sprints} {today} onchange={loadSchedule} /></div>

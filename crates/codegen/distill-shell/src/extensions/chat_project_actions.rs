@@ -95,6 +95,36 @@ enum Action {
         ticket: String,
         status: String,
     },
+    /// An idea, open question, decision or pinned memory fact kept in the project.
+    CreateNote {
+        project: String,
+        kind: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        links: Option<Vec<NoteLink>>,
+    },
+    /// Edits an idea, question or memory note (a decision is never edited).
+    UpdateNote {
+        project: String,
+        note: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+struct NoteLink {
+    kind: String,
+    #[serde(rename = "ref")]
+    reference: String,
 }
 
 fn hex32(value: &str) -> bool {
@@ -164,6 +194,49 @@ fn valid(action: &Action) -> bool {
                 && body.as_deref().is_none_or(|b| text_ok(b, MAX_TICKET_BODY))
         }
         Action::MoveTicket { project, ticket, status } => hex32(project) && ticket_ref_ok(ticket) && status_ok(status),
+        Action::CreateNote { project, kind, title, body, status, links } => {
+            hex32(project)
+                && note_status_ok(kind, status.as_deref().unwrap_or(note_default_status(kind)))
+                && text_ok(title, 200)
+                && body.as_deref().is_none_or(|b| text_ok(b, MAX_TICKET_BODY))
+                && links.as_ref().is_none_or(|l| l.len() <= 10 && l.iter().all(note_link_ok))
+        }
+        Action::UpdateNote { project, note, title, body, status } => {
+            hex32(project)
+                && note_ref_ok(note)
+                && (title.is_some() || body.is_some() || status.is_some())
+                && title.as_deref().is_none_or(|t| text_ok(t, 200))
+                && body.as_deref().is_none_or(|b| text_ok(b, MAX_TICKET_BODY))
+                && status.as_deref().is_none_or(|s| s.len() <= 16 && s.bytes().all(|b| b.is_ascii_lowercase()))
+        }
+    }
+}
+fn note_default_status(kind: &str) -> &'static str {
+    match kind {
+        "idea" => "seed",
+        "question" => "open",
+        "decision" => "recorded",
+        _ => "current",
+    }
+}
+fn note_status_ok(kind: &str, status: &str) -> bool {
+    match kind {
+        "idea" => matches!(status, "seed" | "review" | "adopted" | "hold" | "dropped"),
+        "question" => matches!(status, "open" | "answered"),
+        "decision" => status == "recorded",
+        "memory" => status == "current",
+        _ => false,
+    }
+}
+fn note_ref_ok(value: &str) -> bool {
+    value.strip_prefix("N-").is_some_and(|n| !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0'))
+}
+fn note_link_ok(link: &NoteLink) -> bool {
+    match link.kind.as_str() {
+        "evidence" | "claim" => hex32(&link.reference),
+        "ticket" => ticket_ref_ok(&link.reference),
+        "note" => note_ref_ok(&link.reference),
+        _ => false,
     }
 }
 fn kind_ok(kind: &str) -> bool {
@@ -330,6 +403,24 @@ mod tests {
         ] {
             let out = validate(&format!("답\n{}", line(&bad)), true);
             assert!(!out.contains(RECEIPT), "{bad}");
+        }
+    }
+
+    #[test]
+    fn note_proposals_are_validated() {
+        let ok = format!(r#"{{"op":"create_note","project":"{P}","kind":"decision","title":"외부 카메라 기본","body":"이유","links":[{{"kind":"ticket","ref":"T-5"}},{{"kind":"evidence","ref":"{P}"}}]}}"#);
+        let update = format!(r#"{{"op":"update_note","project":"{P}","note":"N-3","status":"review"}}"#);
+        let out = validate(&format!("{}\n{}", line(&ok), line(&update)), true);
+        assert_eq!(out.matches(RECEIPT).count(), 2, "{out}");
+        for bad in [
+            format!(r#"{{"op":"create_note","project":"{P}","kind":"todo","title":"x"}}"#),
+            format!(r#"{{"op":"create_note","project":"{P}","kind":"decision","title":"x","status":"seed"}}"#),
+            format!(r#"{{"op":"create_note","project":"{P}","kind":"idea","title":"x","links":[{{"kind":"chat","ref":"abc"}}]}}"#),
+            format!(r#"{{"op":"create_note","project":"{P}","kind":"idea","title":"x","links":[{{"kind":"ticket","ref":"5"}}]}}"#),
+            format!(r#"{{"op":"update_note","project":"{P}","note":"N-3"}}"#),
+            format!(r#"{{"op":"update_note","project":"{P}","note":"3","title":"x"}}"#),
+        ] {
+            assert!(!validate(&format!("답\n{}", line(&bad)), true).contains(RECEIPT), "{bad}");
         }
     }
 }
